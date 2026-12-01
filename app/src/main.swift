@@ -1,0 +1,226 @@
+// 중앙대 실사 게임 (네이티브, Metal 경로 추적)
+// 쓰는 법:
+//   cau play [--cam 이름 | --pose x,y,z,yaw,pitch,fov] [--time 2025-07-28T13:30] [--scale 0.5]
+//   cau shot --cam B12_000657 --spp 256 --w 1920 --h 1080 --out a.png [--time ...] [--denoise 1]
+import Foundation
+import AppKit
+import Metal
+import ImageIO
+import UniformTypeIdentifiers
+import simd
+
+checkLayouts()
+let args = CommandLine.arguments
+func arg(_ k: String) -> String? { if let i = args.firstIndex(of: "--" + k), i + 1 < args.count { return args[i + 1] }; return nil }
+let mode = args.count > 1 && !args[1].hasPrefix("--") ? args[1] : "play"
+let root = URL(fileURLWithPath: arg("root") ?? (ProcessInfo.processInfo.environment["CAU_ROOT"] ?? "/Users/haechan/Downloads/CG/native"))
+let device = MTLCreateSystemDefaultDevice()!
+guard device.supportsRaytracing else { log("광선 추적을 지원하지 않는 GPU"); exit(1) }
+let queue = device.makeCommandQueue()!
+log("GPU: \(device.name)")
+let texLib = TextureLib(device: device, root: root, table: root.appendingPathComponent("data/materials.json"))
+let worldDir = arg("world")
+var classMapTex: MTLTexture? = nil
+var tintTex: MTLTexture? = nil
+let world = try World(device: device, dir: root.appendingPathComponent(worldDir ?? "data/none"), queue: queue) { B, W in
+  if worldDir == nil {
+    // 원본 자료로 캠퍼스 (맵 틀)
+    let t0 = Date()
+    var G = try Campus.loadGround()
+    let zf = GroundZones.load()
+    GroundZones.carve(&G, zf)
+    if (arg("campus") ?? "1") != "0" {   // 땅 세션 캠퍼스 타일 (CampusGround.swift)
+      let nt = CampusGround.load(), np = CampusGround.pullTerrain(&G)
+      let nfw = CampusGround.fillNearWalls(&G); if arg("fillgaps") != "0" { log("타일 틈 메운 꼭짓점 \(CampusGround.fillTileGaps(&G))") }; if arg("pullbldg") != "0" { log("건물 안 옛 땅 내린 꼭짓점 \(CampusGround.pullInsideBuildings(&G))") }; log("땅 판 밑 꼭짓점 \(CampusGround.pullUnderPatches(&G))"); log("옛 땅 뾰족점 고름 \(CampusGround.flattenSpikes(&G))"); log("벽 밑 메운 꼭짓점 \(nfw)"); log("캠퍼스 땅 타일: 묶음 \(CampusGround.groups.count), 삼각형 \(nt), 옛 땅 내린 꼭짓점 \(np)")
+    }
+    if (arg("surround") ?? "1") != "0" { let ns = Surround.load(), np = Surround.pullTerrain(&G), nl = (arg("liftterrain") ?? "1") != "0" ? Surround.liftTerrain(&G) : 0, nc = CampusGround.liftToSurround(), ng = Surround.pullInsideGlassBoxes(&G); log("유리 상자 안 옛 땅 내림 \(ng)"); log("310 둘레 층: 묶음 \(Surround.groups.count), 삼각형 \(ns), 옛 땅 내린 꼭짓점 \(np), 올린 꼭짓점 \(nl), 차도 옆 타일 올린 꼭짓점 \(nc)") }
+    BankWall.load(root: root); log("옹벽 앞뒤 땅 고친 꼭짓점 \(BankWall.shapeTerrain(&G))")
+    Campus.ground = G
+    if let dp = ProcessInfo.processInfo.environment["CAU_DUMPG"] {   // 측정용: 고친 뒤 옛 1 m 땅 높이 (float32 nz x nx, 머리 없음, 틀 = lite.json height)
+      G.h.withUnsafeBufferPointer { try? Data(buffer: $0).write(to: URL(fileURLWithPath: dp)) }; log("땅 높이 덤프 \(dp) \(G.nx)x\(G.nz)")
+    }
+    var water = Material(); water.baseColor = SIMD4(0.058, 0.055, 0.016, 1); water.rough = 0.012; water.flags = MatFlag.water   // 11-19 Z03: 같은 시점 물 화소 B/G 렌더 0.19 vs VR pano11838 f0 0.46 (잼, 반사 섞인 값) -> B 0.005 -> 0.016 (어림)   // 탁한 녹황 연못: 하늘 세션 11-18 밤 pano11838 az10 el-4 물 / 107 벽 밝기 비 0.28, R/G 0.82, B/G 0.59 에 맞춘 값 (옛 0.022 0.032 0.016 은 하늘 반사만 남아 푸름, 어림)
+    var deck = Material(); deck.baseColor = SIMD4(0.16, 0.08, 0.055, 1); deck.rough = 0.7; deck.texBase = texLib.index("track")   // deck_dark (어림)
+    let nz = CampusGround.loaded ? 0 : GroundZones.add(B, zf, waterMat: water, deckMat: deck)   // 캠퍼스 타일에 물 / 데크 면이 있음
+    log("땅 구역 면 \(zf.count) 개, 물 / 데크 \(nz)")
+    Statue.addDragon(B, tex: texLib)
+    Statue.addMonument101(B, tex: texLib, G: G)
+    log("옹벽 블록 \(BankWall.add(B, tex: texLib))")
+    SoccerField.add(B, G)
+    log("등 \(Lamps.add(B))")
+    log("주차된 차 \(Cars.add(B, root: root, G: G))")   // data/cars.json (S-Map 정사에서 잼)
+    var terr = Material(); terr.flags = MatFlag.terrain; terr.rough = 0.9
+    if arg("terrain") != "0" { Campus.addTerrain(B, G, mat: terr) }   // 시험: 옛 1 m 땅 끄기
+    if CampusGround.loaded { log("캠퍼스 땅 재질 \(CampusGround.add(B, tex: texLib, water: water))"); log("땅 위 표시 칸 \(GroundMarks.add(B, root: root, G: G, tex: texLib))") }
+    if !Surround.groups.isEmpty { log("310 둘레 층 삼각형 \(Surround.add(B, tex: texLib))") }
+    if !Surround.groups.isEmpty && (arg("esc") ?? "1") != "0" { log("옛 앱 에스컬레이터 / 유리 덮개 모델 \(GLBModels.add(B, tex: texLib))") }   // sites/310 models/escalator/*.glb
+    if (arg("far") ?? "1") != "0" { log("먼 땅 삼각형 \(FarTerrain.add(B, root: root, G: G))") }
+    let nb = try Campus.addBuildings(B, ground: G, wallTex: texLib.index("concrete"), roofTex: texLib.index("concrete"), brickTex: texLib.index("brick"), graniteTex: texLib.index("granite"), slabTex: texLib.index("concrete_slab"), metalTex: texLib.index("metal"), rubbleTex: texLib.index("rubble"))
+    classMapTex = Campus.classTexture(device: device)
+    Entrances.prepare(root)
+    let np = (arg("precise") ?? "1") == "0" ? 0 : try Precise.add(B, root: root, tex: texLib)
+    log("310 현관 \(Entrances.add(B, root: root, tex: texLib))")
+    log("외장 덧붙임 \(FacadeOverlay.add(B, root: root, tex: texLib))")   // data/facade_overlay.json
+    let noff = Offcampus.add(B, G, tex: texLib); log("캠퍼스 밖 건물 \(noff)")
+    if (arg("roads") ?? "1") != "0" { let (nr, nm) = Roads.add(B, G, tex: texLib); log("도로망: 길 \(nr), 칠 조각 \(nm)") }
+    if (arg("grass") ?? "1") != "0" { let ng = Lawn.add(B, G); log("잔디 조각 \(ng)") }
+    tintTex = GroundTint.texture(device: device)
+    log(String(format: "캠퍼스: 땅 %dx%d, 건물 solid %d, 정밀 재질 묶음 %d, %.1f s", G.nx, G.nz, nb, np, Date().timeIntervalSince(t0)))
+  }
+  if worldDir == nil && (arg("shrubs") ?? "1") != "0" { if (arg("beds") ?? "1") != "0" { _ = ShrubBeds.add(B, tex: texLib) }; try Shrubs.add(B, path: root.appendingPathComponent("data/trees.json"), skipOffcampus: false); log("사진 생울타리 잎 \(Hedges.add(B, root: root, tex: texLib))");   /* 11-22: 화단 덮개를 먼저 (Shrubs 가 덮은 칸을 봄) */ let (nr, nt) = PondEdge.add(B, tex: texLib); log("연못 물가 막돌 \(nr), 풀 포기 \(nt), 데크 널 \(PondEdge.addDeck(B, tex: texLib)), 바닥 삼각형 \(PondEdge.addBottom(B))"); log("연못 정원 데크 널 \(PondGarden.addDecks(B, tex: texLib)), 판석 삼각형 \(PondGarden.addPaths(B, tex: texLib)), 의자 / 휴지통 \(PondGarden.addProps(B, tex: texLib)), 널길 / 안내판 \(PondGarden.addWalksSigns(B, tex: texLib)), 장소 바위 \(PondGarden.addRocks(B, tex: texLib))") }   // data/hedges_extra.json
+  if (arg("trees") ?? "1") != "0" { try Forest.add(B, origin: worldDir == nil ? .zero : W.origin, path: root.appendingPathComponent(arg("treesfile") ?? "data/trees.json"), limit: Int(arg("treelimit") ?? "1000000")!) }
+}
+log("세계: " + world.stats)
+let R = try Renderer(device: device, queue: queue, world: world, shaderDir: root.appendingPathComponent("app/shaders"))
+R.texLib = texLib
+if !Lamps.gpu.isEmpty { R.lampBuf = Lamps.gpu.withUnsafeBytes { device.makeBuffer(bytes: $0.baseAddress!, length: $0.count, options: .storageModeShared) }; R.lampCount = Lamps.gpu.count }
+if let n = arg("night") { R.forceNight = Int(n)! }
+if arg("season") == "autumn" { R.season = 1 }
+if let s = arg("sat") { R.post.sat = Float(s)! }   // 룩 채도 (시험용)
+R.sky.cloudCover = 0.12
+R.tintMap = tintTex
+// 바닥 분류별 재질 (평균 선형 알베도는 어림 — 사진 짝으로 다시 잼). 0 없음 1 차도 2 보도 3 건널목 4 주차 5 잔디 6 나무 밑 7 건물 밑
+do {
+  func cm(_ tex: String, _ c: SIMD3<Float>, _ r: Float) -> Material { var m = Material(); m.baseColor = SIMD4(c, 1); m.rough = r; m.texBase = texLib.index(tex); return m }
+  let cms = [cm("grass", SIMD3(0.07, 0.09, 0.045), 0.95), cm("asphalt", SIMD3(0.10, 0.10, 0.105), 0.9), cm("concrete", SIMD3(0.30, 0.29, 0.27), 0.8), cm("asphalt", SIMD3(0.55, 0.55, 0.53), 0.7),
+             cm("asphalt", SIMD3(0.11, 0.11, 0.115), 0.9), cm("grass", SIMD3(0.04, 0.06, 0.022), 0.95), cm("soil", SIMD3(0.11, 0.085, 0.065), 0.95), cm("concrete", SIMD3(0.32, 0.31, 0.29), 0.85)]
+  R.classMats = cms.withUnsafeBytes { device.makeBuffer(bytes: $0.baseAddress!, length: $0.count, options: .storageModeShared) }
+  if let t = classMapTex { R.classMap = t } else {
+    let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .r8Uint, width: 1, height: 1, mipmapped: false); d.usage = .shaderRead
+    let t = device.makeTexture(descriptor: d)!; var z: UInt8 = 0; t.replace(region: MTLRegionMake2D(0, 0, 1, 1), mipmapLevel: 0, withBytes: &z, bytesPerRow: 1); R.classMap = t
+  }
+}
+
+func parseTime(_ s: String?) {
+  guard let s = s else { return }
+  let p = s.split(whereSeparator: { "-T: ".contains($0) }).map { String($0) }
+  if p.count >= 3 { R.sky.year = Int(p[0])!; R.sky.month = Int(p[1])!; R.sky.day = Int(p[2])! }
+  if p.count >= 4 { R.sky.hour = Double(p[3])! + (p.count >= 5 ? Double(p[4])! / 60 : 0) }
+}
+parseTime(arg("time"))
+if let v = arg("vis") { R.sky.visibilityKm = Float(v)! }
+if let v = arg("clouds") { R.sky.cloudCover = Float(v)! }
+if let v = arg("cloudtau") { R.sky.cloudTau = Float(v)! }
+if let v = arg("ev") { R.sky.ev100 = Float(v)! }
+if let v = arg("evcomp") { R.exposureComp = Float(v)! }
+if let v = arg("bounces") { R.maxBounces = Float(v)! }
+
+func initialCamera() -> Camera {
+  if let n = arg("cam"), let c = world.cams[n] { return Camera(p: c.p, q: c.q, fovDeg: c.fov) }
+  if let p = arg("pose") { let v = p.split(separator: ",").map { Float($0)! }; var c = Camera(); c.pos = SIMD3(v[0], v[1], v[2]); c.yaw = v[3]; c.pitch = v[4]; if v.count > 5 { c.fovY = v[5] * .pi / 180 }
+    if let e = arg("eye"), let G = Campus.ground { c.pos.y = Campus.height(G, c.pos.x, c.pos.z) + Float(e)! }   // 땅 + 눈높이
+    return c }
+  // 기본: 청룡 연못 서쪽 둑 눈높이에서 청룡상 + 107 / 104 쪽 (11-19: 옛 자리 (-187.5, 36, 233) 는 갈색 벽 바로 앞이라 첫 화면이 벽만 보였음)
+  var c = Camera(); c.pos = SIMD3(-114, 0, 132); c.pos.y = (Campus.ground.map { Campus.height($0, -114, 132) } ?? 7) + 1.6; c.yaw = 30 * .pi / 180; c.pitch = 0.1; return c
+}
+
+func savePNG(_ tex: MTLTexture, _ path: String) {
+  let w = tex.width, h = tex.height
+  let rb = device.makeBuffer(length: w * h * 4, options: .storageModeShared)!
+  let cb = queue.makeCommandBuffer()!, bl = cb.makeBlitCommandEncoder()!
+  bl.copy(from: tex, sourceSlice: 0, sourceLevel: 0, sourceOrigin: MTLOrigin(), sourceSize: MTLSize(width: w, height: h, depth: 1), to: rb, destinationOffset: 0, destinationBytesPerRow: w * 4, destinationBytesPerImage: w * h * 4)
+  bl.endEncoding(); cb.commit(); cb.waitUntilCompleted()
+  // BGRA → CGImage
+  let cs = CGColorSpace(name: CGColorSpace.sRGB)!
+  let ctx = CGContext(data: rb.contents(), width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4, space: cs, bitmapInfo: CGImageAlphaInfo.noneSkipFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)!
+  let img = ctx.makeImage()!
+  let url = URL(fileURLWithPath: path)
+  try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+  let dst = CGImageDestinationCreateWithURL(url as CFURL, (path.hasSuffix(".jpg") ? UTType.jpeg : UTType.png).identifier as CFString, 1, nil)!
+  CGImageDestinationAddImage(dst, img, [kCGImageDestinationLossyCompressionQuality: 0.92] as CFDictionary); CGImageDestinationFinalize(dst)
+}
+
+if mode == "bench" {
+  // 프레임마다 기다려 GPU 시간을 겹침 없이 잼: 렌더 해상도 x 튐 수 x 노이즈 제거
+  let w = Int(arg("w") ?? "2560")!, h = Int(arg("h") ?? "1440")!
+  let cam = initialCamera()
+  let cfgs: [(Double, Int, Bool, Bool)] = arg("quick") == "1" ? [(0.5, 2, false, true), (0.5, 0, false, false)] : [(0.5, 2, true, true), (0.5, 2, false, true), (0.5, 2, false, false), (0.5, 1, false, false), (0.5, 0, false, false), (0.4, 2, true, true)]
+  for (scale, b, dn, ch) in cfgs {
+    R.useDenoiser = dn; R.realtimeBounces = Float(b); R.useCache = ch
+    R.resize(render: SIMD2(Int(Double(w) * scale), Int(Double(h) * scale)), output: SIMD2(w, h))
+    var ts = [Double]()
+    for i in 0..<40 { let cb = queue.makeCommandBuffer()!; R.encodeFrame(cb, cam: cam, accumulate: false); cb.commit(); cb.waitUntilCompleted(); if i >= 8 { ts.append(cb.gpuEndTime - cb.gpuStartTime) } }
+    ts.sort()
+    log(String(format: "배율 %.2f (%dx%d) 튐 %d 노이즈제거 %@ 캐시 %@: GPU 가운데 %.1f ms (p90 %.1f)", scale, R.renderSize.x, R.renderSize.y, b, dn ? "켬" : "끔", ch ? "켬" : "끔", ts[ts.count / 2] * 1000, ts[ts.count * 9 / 10] * 1000))
+  }
+  exit(0)
+}
+if mode == "survey" {
+  // 여러 시점 한 번에 (세계 한 번 짓기): --poses 파일, 줄마다 "이름 x z yaw(도) pitch(도) fov(도) [눈높이 1.6]", # 은 설명
+  //   눈높이는 땅 (Campus.height) 위. 출력 --outdir/이름.jpg
+  let w = Int(arg("w") ?? "1280")!, h = Int(arg("h") ?? "720")!, spp = Int(arg("spp") ?? "48")!
+  let outdir = arg("outdir") ?? root.appendingPathComponent("shots/survey").path
+  R.useDenoiser = false
+  R.resize(render: SIMD2(w, h), output: SIMD2(w, h))
+  let outDesc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: w, height: h, mipmapped: false); outDesc.usage = [.shaderWrite, .shaderRead]; outDesc.storageMode = .private
+  let ldr = device.makeTexture(descriptor: outDesc)!
+  let lines = (try String(contentsOfFile: arg("poses")!, encoding: .utf8)).split(separator: "\n")
+  for ln in lines {
+    let f = ln.split(separator: " ", omittingEmptySubsequences: true).map { String($0) }
+    if f.count < 6 || f[0].hasPrefix("#") { continue }
+    var c = Camera(); let x = Float(f[1])!, z = Float(f[2])!
+    let eye = f.count > 6 ? Float(f[6])! : 1.6
+    c.pos = SIMD3(x, (Campus.ground.map { Campus.height($0, x, z) } ?? 0) + eye, z)
+    c.yaw = Float(f[3])! * .pi / 180; c.pitch = Float(f[4])! * .pi / 180; c.fovY = Float(f[5])! * .pi / 180
+    R.accumN = 0
+    for _ in 0..<2 {
+      for _ in 0..<4 { let cb = queue.makeCommandBuffer()!; R.encodeFrame(cb, cam: c, accumulate: true); cb.commit() }
+      let cb = queue.makeCommandBuffer()!; R.encodeMeter(cb); cb.commit(); cb.waitUntilCompleted()
+      R.sky.ev100 = R.meteredEV(); R.accumN = 0
+    }
+    for i in 0..<spp {
+      let cb = queue.makeCommandBuffer()!
+      R.encodeFrame(cb, cam: c, accumulate: true)
+      if i == spp - 1 { R.encodePresent(cb, src: R.color, dst: ldr); cb.commit(); cb.waitUntilCompleted() } else { cb.commit() }
+    }
+    savePNG(ldr, outdir + "/" + f[0] + "." + (arg("ext") ?? "jpg"))
+    log(String(format: "%@ (%.1f, %.2f, %.1f)", f[0], c.pos.x, c.pos.y, c.pos.z))
+  }
+  exit(0)
+}
+if mode == "shot" {
+  let w = Int(arg("w") ?? "1920")!, h = Int(arg("h") ?? "1080")!, spp = Int(arg("spp") ?? "256")!
+  let denoise = (arg("denoise") ?? "0") == "1"
+  R.useDenoiser = denoise
+  let cam = initialCamera()
+  // 사진 카메라는 사진 화면비 그대로 (fov 는 세로)
+  R.resize(render: denoise ? SIMD2(w / 2, h / 2) : SIMD2(w, h), output: SIMD2(w, h))
+  let outDesc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: w, height: h, mipmapped: false); outDesc.usage = [.shaderWrite, .shaderRead]; outDesc.storageMode = .private
+  let ldr = device.makeTexture(descriptor: outDesc)!
+  // 자동 노출: 몇 장으로 측광 → EV 고정 → 누적 다시 (사진기 측광과 같은 식)
+  if arg("ev") == nil {
+    for _ in 0..<2 {
+      for _ in 0..<4 { let cb = queue.makeCommandBuffer()!; R.encodeFrame(cb, cam: cam, accumulate: true); cb.commit() }
+      let cb = queue.makeCommandBuffer()!; R.encodeMeter(cb); cb.commit(); cb.waitUntilCompleted()
+      R.sky.ev100 = R.meteredEV(); R.accumN = 0
+    }
+    log(String(format: "측광 EV100 %.2f", R.sky.ev100))
+  }
+  let t0 = Date()
+  var gpu = 0.0
+  for i in 0..<spp {
+    let cb = queue.makeCommandBuffer()!
+    R.encodeFrame(cb, cam: cam, accumulate: !denoise)
+    if i == spp - 1 { R.encodePresent(cb, src: denoise ? R.output : R.color, dst: ldr) }
+    cb.commit(); if i % 8 == 7 { cb.waitUntilCompleted(); gpu += cb.gpuEndTime - cb.gpuStartTime } else if i == spp - 1 { cb.waitUntilCompleted() }
+  }
+  let out = arg("out") ?? root.appendingPathComponent("shots/shot.png").path
+  savePNG(ldr, out)
+  log(String(format: "촬영 %@ %dx%d %d spp, %.1f s, GPU 평균 %.2f ms/프레임 (8 장마다 잼) (해 고도 %.1f° 방위 %.0f°)", out, w, h, spp, Date().timeIntervalSince(t0), gpu * 1000 / Double(max(1, spp / 8)), R.sunInfo.alt, R.sunInfo.az))
+  exit(0)
+}
+
+// play
+if let s = arg("scale") { _ = s }
+let app = NSApplication.shared
+app.setActivationPolicy(.regular)
+let delegate = AppDelegate(make: {
+  let v = GameView(frame: NSRect(x: 0, y: 0, width: 1600, height: 900), renderer: R, cam: initialCamera())
+  if let s = arg("scale") { v.renderScale = Float(s)! }
+  v.autoMove = arg("automove") == "1"
+  if let d = arg("display") { v.displayScale = Float(d)! }
+  if let n = arg("autoshot") { v.autoShot = Int(n)!; v.autoPath = arg("out") ?? root.appendingPathComponent("shots/play_auto.png").path }
+  return v
+})
+app.delegate = delegate
+app.run()

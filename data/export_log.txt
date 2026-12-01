@@ -1,0 +1,11 @@
+open http://127.0.0.1:8890/struct.html?far=1&lod=3&w=640&h=360
+geos 930 objs 930 MB 4158.1
+file:///Users/haechan/Downloads/CG/native/tools/export_web.mjs:87
+fs.writeFileSync(path.join(OUT, 'world.json'), JSON.stringify({ source: url, date: new Date().toISOString(), geos: head.geos, objs: head.objs, cams: {} }));
+                                                    ^
+
+RangeError: Invalid string length
+    at JSON.stringify (<anonymous>)
+    at file:///Users/haechan/Downloads/CG/native/tools/export_web.mjs:87:53
+
+Node.js v25.8.0

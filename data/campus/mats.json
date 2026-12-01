@@ -1,0 +1,503 @@
+{
+ "note": "tools/campus_mats.py 가 만듦 (손으로 고치지 말 것)",
+ "mats": {
+  "asphalt": {
+   "albedo": [
+    0.072,
+    0.068,
+    0.063
+   ],
+   "rough": 0.9,
+   "tex": "asphalt",
+   "kind": 0,
+   "src": "params GROUND.asphalt_albedo"
+  },
+  "bare_soil": {
+   "albedo": [
+    0.261,
+    0.1529,
+    0.1046
+   ],
+   "rough": 0.95,
+   "tex": "soil",
+   "kind": 0,
+   "src": "params GROUND.bare_soil.albedo"
+  },
+  "black_iron": {
+   "albedo": [
+    0.0123,
+    0.0123,
+    0.0137
+   ],
+   "rough": 0.45,
+   "tex": "metal",
+   "kind": 0,
+   "src": "index.json colors #1d1d1f (면적 평균 sRGB)"
+  },
+  "brick_pink": {
+   "albedo": [
+    0.2384,
+    0.1274,
+    0.1095
+   ],
+   "rough": 0.85,
+   "tex": "brick",
+   "kind": 1,
+   "src": "index.json colors #86645d (면적 평균 sRGB)"
+  },
+  "brick_plaza": {
+   "albedo": [
+    0.2346,
+    0.1651,
+    0.1274
+   ],
+   "rough": 0.85,
+   "tex": "brick",
+   "kind": 1,
+   "src": "index.json colors #857164 (면적 평균 sRGB)"
+  },
+  "brick_walk": {
+   "albedo": [
+    0.4342,
+    0.4125,
+    0.3712
+   ],
+   "rough": 0.85,
+   "tex": "pavers",
+   "kind": 1,
+   "src": "index.json colors #b0aca4 (면적 평균 sRGB)"
+  },
+  "conc_lot": {
+   "albedo": [
+    0.29,
+    0.255,
+    0.2
+   ],
+   "rough": 0.9,
+   "tex": "concrete",
+   "kind": 0,
+   "src": "params conc_lot.rgb"
+  },
+  "concrete_wall": {
+   "albedo": [
+    0.3,
+    0.29,
+    0.27
+   ],
+   "rough": 0.85,
+   "tex": "concrete",
+   "kind": 0,
+   "src": "가정 (자리 채움 색만 있음)"
+  },
+  "deck_dark": {
+   "albedo": [
+    0.0273,
+    0.0194,
+    0.0144
+   ],
+   "rough": 0.7,
+   "tex": "track",
+   "kind": 0,
+   "src": "index.json colors #2e2620 (면적 평균 sRGB)"
+  },
+  "forest_floor": {
+   "albedo": [
+    0.1471,
+    0.0862,
+    0.059
+   ],
+   "rough": 0.95,
+   "tex": "soil",
+   "kind": 0,
+   "src": "params GROUND.forest_floor.albedo"
+  },
+  "granite_slab_light": {
+   "albedo": [
+    0.34,
+    0.33,
+    0.305
+   ],
+   "rough": 0.7,
+   "tex": "pavers",
+   "kind": 1,
+   "src": "site ground_mats.js SCAN_KIND 고정 색 (11-15 photo)"
+  },
+  "granite_wall": {
+   "albedo": [
+    0.1912,
+    0.1559,
+    0.1119
+   ],
+   "rough": 0.7,
+   "tex": "granite",
+   "kind": 0,
+   "src": "index.json colors #796e5e (면적 평균 sRGB)"
+  },
+  "kerb": {
+   "albedo": [
+    0.2918,
+    0.2582,
+    0.2086
+   ],
+   "rough": 0.6,
+   "tex": "granite",
+   "kind": 0,
+   "src": "index.json colors #938b7e (면적 평균 sRGB)"
+  },
+  "lawn": {
+   "albedo": [
+    0.08,
+    0.125,
+    0.035
+   ],
+   "rough": 0.95,
+   "tex": "grass",
+   "kind": 0,
+   "src": "params GROUND.lawn_albedo"
+  },
+  "mark_tactile": {
+   "albedo": [
+    0.72,
+    0.4,
+    0.09
+   ],
+   "rough": 0.6,
+   "tex": "concrete",
+   "kind": 0,
+   "src": "params SCAN.units.tactile_rgb (11-15 photo)"
+  },
+  "mark_white": {
+   "albedo": [
+    0.6867,
+    0.6867,
+    0.6445
+   ],
+   "rough": 0.55,
+   "tex": "concrete",
+   "kind": 0,
+   "src": "index.json colors #d8d8d2 (면적 평균 sRGB)"
+  },
+  "mark_yellow": {
+   "albedo": [
+    0.5906,
+    0.3864,
+    0.1413
+   ],
+   "rough": 0.55,
+   "tex": "concrete",
+   "kind": 0,
+   "src": "index.json colors #caa769 (면적 평균 sRGB)"
+  },
+  "mass_conc": {
+   "albedo": [
+    0.2346,
+    0.2232,
+    0.1946
+   ],
+   "rough": 0.9,
+   "tex": "concrete",
+   "kind": 0,
+   "src": "index.json colors #85827a (면적 평균 sRGB)"
+  },
+  "paver_grey": {
+   "albedo": [
+    0.153,
+    0.144,
+    0.122
+   ],
+   "rough": 0.85,
+   "tex": "pavers",
+   "kind": 1,
+   "src": "site ground_mats.js SCAN_KIND 고정 색 (11-15 photo)"
+  },
+  "paving": {
+   "albedo": [
+    0.094,
+    0.092,
+    0.087
+   ],
+   "rough": 0.85,
+   "tex": "pavers",
+   "kind": 1,
+   "src": "site ground_mats.js SCAN_KIND 고정 색 (11-15 photo)"
+  },
+  "paving_beige": {
+   "albedo": [
+    0.28,
+    0.23,
+    0.19
+   ],
+   "rough": 0.85,
+   "tex": "pavers",
+   "kind": 1,
+   "src": "site ground_mats.js SCAN_KIND 고정 색 (11-15 photo)"
+  },
+  "planter_brick": {
+   "albedo": [
+    0.1845,
+    0.0545,
+    0.0222
+   ],
+   "rough": 0.85,
+   "tex": "brick",
+   "kind": 0,
+   "src": "index.json colors #774229 (면적 평균 sRGB)"
+  },
+  "planter_stone": {
+   "albedo": [
+    0.15,
+    0.1356,
+    0.1119
+   ],
+   "rough": 0.75,
+   "tex": "granite",
+   "kind": 0,
+   "src": "index.json colors #6c675e (면적 평균 sRGB)"
+  },
+  "ramp_green": {
+   "albedo": [
+    0.12,
+    0.2,
+    0.12
+   ],
+   "rough": 0.8,
+   "tex": "concrete",
+   "kind": 0,
+   "src": "가정 (자리 채움 색만 있음)"
+  },
+  "red_pave": {
+   "albedo": [
+    0.2325,
+    0.1441,
+    0.0883
+   ],
+   "rough": 0.85,
+   "tex": "brick",
+   "kind": 1,
+   "src": "index.json colors #8d6564 (면적 평균 sRGB) / 색 비 = 사진 (pano11764 해 받은 벽돌, 11-25), 밝기 그대로"
+  },
+  "rock": {
+   "albedo": [
+    0.159,
+    0.147,
+    0.117
+   ],
+   "rough": 0.8,
+   "tex": "granite",
+   "kind": 0,
+   "src": "site ground_mats.js SCAN_KIND 고정 색 (11-15 photo)"
+  },
+  "shrub_bed": {
+   "albedo": [
+    0.0941,
+    0.0552,
+    0.0378
+   ],
+   "rough": 0.95,
+   "tex": "soil",
+   "kind": 0,
+   "src": "params forest_floor.albedo x shrub_bed.scale"
+  },
+  "soil": {
+   "albedo": [
+    0.075,
+    0.1,
+    0.04
+   ],
+   "rough": 0.95,
+   "tex": "soil",
+   "kind": 0,
+   "src": "site ground_mats.js SCAN_KIND 고정 색 (11-15 photo)"
+  },
+  "stair": {
+   "albedo": [
+    0.23,
+    0.215,
+    0.19
+   ],
+   "rough": 0.65,
+   "tex": "granite",
+   "kind": 0,
+   "src": "params stair_slab.rgb"
+  },
+  "stone_wall": {
+   "albedo": [
+    0.1441,
+    0.1248,
+    0.1221
+   ],
+   "rough": 0.75,
+   "tex": "granite",
+   "kind": 0,
+   "src": "index.json colors #6a6362 (면적 평균 sRGB)"
+  },
+  "stripe_z01": {
+   "albedo": [
+    0.3721,
+    0.3444,
+    0.301
+   ],
+   "rough": 0.8,
+   "tex": "concrete_slab",
+   "kind": 0,
+   "src": "params GROUND.stripe_z01 (띠 기하) + stripe_z01_albedo",
+   "stripe": {
+    "origin": [
+     -70.9226,
+     60.476
+    ],
+    "theta": 0.01309,
+    "period": 4.254,
+    "light_w": 2.152,
+    "light": [
+     0.3721,
+     0.3444,
+     0.301
+    ],
+    "dark": [
+     0.163,
+     0.1461,
+     0.1251
+    ],
+    "mosaic": false
+   }
+  },
+  "stripe_z03": {
+   "albedo": [
+    0.3721,
+    0.3444,
+    0.301
+   ],
+   "rough": 0.8,
+   "tex": "concrete_slab",
+   "kind": 0,
+   "src": "params GROUND.stripe_z03 (띠 기하) + stripe_z01_albedo",
+   "stripe": {
+    "origin": [
+     -9.3218,
+     91.7007
+    ],
+    "theta": 0.033161,
+    "period": 4.464,
+    "light_w": 2.232,
+    "light": [
+     0.3721,
+     0.3444,
+     0.301
+    ],
+    "dark": [
+     0.163,
+     0.1461,
+     0.1251
+    ],
+    "mosaic": false
+   }
+  },
+  "stripe_z08_boul": {
+   "albedo": [
+    0.42,
+    0.405,
+    0.37
+   ],
+   "rough": 0.8,
+   "tex": "concrete_slab",
+   "kind": 0,
+   "src": "params GROUND.stripe_z08_boul (띠 기하) + stripe_block",
+   "stripe": {
+    "origin": [
+     -353.8172,
+     212.5419
+    ],
+    "theta": 0.487331,
+    "period": 3.2,
+    "light_w": 1.6,
+    "light": [
+     0.42,
+     0.405,
+     0.37
+    ],
+    "dark": [
+     0.22,
+     0.214,
+     0.198
+    ],
+    "mosaic": true
+   }
+  },
+  "stripe_z08_fc302": {
+   "albedo": [
+    0.42,
+    0.405,
+    0.37
+   ],
+   "rough": 0.8,
+   "tex": "concrete_slab",
+   "kind": 0,
+   "src": "params GROUND.stripe_z08_fc302 (띠 기하) + stripe_block",
+   "stripe": {
+    "origin": [
+     -322.1729,
+     215.3043
+    ],
+    "theta": 0.516617,
+    "period": 3.2,
+    "light_w": 1.6,
+    "light": [
+     0.42,
+     0.405,
+     0.37
+    ],
+    "dark": [
+     0.22,
+     0.214,
+     0.198
+    ],
+    "mosaic": true
+   }
+  },
+  "topiary": {
+   "albedo": [
+    0.0437,
+    0.0685,
+    0.007
+   ],
+   "rough": 0.9,
+   "tex": "grass",
+   "kind": 0,
+   "src": "index.json colors #3b4a14 (면적 평균 sRGB)"
+  },
+  "wall": {
+   "albedo": [
+    0.3,
+    0.3,
+    0.29
+   ],
+   "rough": 0.85,
+   "tex": "concrete",
+   "kind": 0,
+   "src": "가정 (값 없음)"
+  },
+  "water": {
+   "albedo": [
+    0.07,
+    0.092,
+    0.04
+   ],
+   "rough": 0.02,
+   "tex": "",
+   "kind": 0,
+   "src": "params GROUND.water.albedo"
+  },
+  "wedge_light": {
+   "albedo": [
+    0.4564,
+    0.4397,
+    0.402
+   ],
+   "rough": 0.8,
+   "tex": "concrete_slab",
+   "kind": 0,
+   "src": "index.json colors #b4b1aa (면적 평균 sRGB)"
+  }
+ }
+}

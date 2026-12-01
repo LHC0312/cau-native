@@ -1,0 +1,11 @@
+# 빌드 결과 (app/build.sh 로 다시 만듦)
+bin/
+# 비교 / 걷기 사진 (크고 다시 만들 수 있음)
+shots/
+# 받은 텍스처 (출처 + 라이선스는 data/tex_dl/LICENSES.md, 다시 받음)
+data/tex_dl/*/
+# 도구가 만드는 텍스처 (tools/rubble_tex.py, ledge_tex.py)
+data/tex_gen/
+.DS_Store
+__pycache__/
+*.pyc

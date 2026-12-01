@@ -1,0 +1,74 @@
+{
+ "note": "재질 질감 묶음. tile = 질감 한 장이 덮는 길이 (m). 색은 잰 평균색에 곱하는 결 (질감 / 질감 평균) 으로만 쓰임. 출처: data/tex_dl/LICENSES.md, recon/materials/README.md (모두 CC0) / chroma (11-19): 질감 결의 색조 몫 (기본 1). soil 0.25, grass 0.6: 채널마다 나누면 이끼 질감의 회색 흙이 보라 / 분홍으로 떴음 (어림) / concrete normal 0.7 -> 0.3 (11-19 Z02: 3 m 타일 Concrete034 의 큰 굴곡이 옹벽 / 벽에서 울퉁불퉁한 미장 덩이로 보였음, 사진의 거푸집 콘크리트 / 판 벽은 평평)",
+ "sets": {
+  "asphalt": {
+   "dir": "data/tex_dl/Road012A",
+   "tile": 4.0,
+   "normal": 1.0
+  },
+  "pavers": {
+   "dir": "data/tex_dl/PavingStones128",
+   "tile": 2.0,
+   "normal": 1.0
+  },
+  "granite": {
+   "dir": "data/tex_dl/Granite002A",
+   "tile": 1.5,
+   "normal": 0.6
+  },
+  "grass": {
+   "dir": "data/tex_dl/Grass004",
+   "tile": 2.5,
+   "normal": 1.0,
+   "chroma": 0.6
+  },
+  "soil": {
+   "dir": "data/tex_dl/Ground037",
+   "tile": 3.0,
+   "normal": 1.0,
+   "chroma": 0.25
+  },
+  "concrete": {
+   "dir": "/Users/haechan/Downloads/CG/recon/materials/facade_panel__Concrete034/2k",
+   "tile": 3.0,
+   "normal": 0.3
+  },
+  "concrete_slab": {
+   "dir": "/Users/haechan/Downloads/CG/recon/materials/facade_panel__concrete_slab_wall/2k",
+   "tile": 3.0,
+   "normal": 0.8
+  },
+  "brick": {
+   "dir": "/Users/haechan/Downloads/CG/recon/materials/planter_brick__red_brick/2k",
+   "tile": 1.6,
+   "normal": 1.0
+  },
+  "track": {
+   "dir": "/Users/haechan/Downloads/CG/recon/materials/terrace_red_track__rubberized_track/2k",
+   "tile": 2.0,
+   "normal": 0.8
+  },
+  "metal": {
+   "dir": "/Users/haechan/Downloads/CG/recon/materials/window_frame_metal__Metal032/2k",
+   "tile": 1.0,
+   "normal": 0.5
+  },
+  "rubble": {
+   "dir": "data/tex_gen/Rubble",
+   "tile": 2.4,
+   "normal": 1.0
+  },
+  "ledge": {
+   "dir": "data/tex_photo/LedgePhoto",
+   "tile": 1.716,
+   "normal": 1.0,
+   "src": "11-25 tools/photo_tex.py: pano11764 az289 el-12 hfov14 화분 A 앞면 (사진 실사, 빛 고르게 + 이음 없앰)"
+  },
+  "rockphoto": {
+   "dir": "data/tex_photo/RockPhoto",
+   "tile": 0.68,
+   "normal": 1.0,
+   "src": "11-25 tools/photo_tex.py: pano11757 az225 el-8 hfov30 해 받은 세운 조경석 앞면"
+  }
+ }
+}

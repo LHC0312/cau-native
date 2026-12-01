@@ -1,0 +1,206 @@
+// 게임 창: 1인칭 걷기 / 날기, 시각 바꾸기, 정지하면 누적 (기준 화질)
+import AppKit
+import QuartzCore
+import Metal
+import simd
+import MetalFX
+
+final class GameView: NSView {
+  var layerM: CAMetalLayer { layer as! CAMetalLayer }
+  let r: Renderer
+  var cam: Camera
+  var keys = Set<UInt16>()
+  var captured = false
+  var walk = true
+  var velY: Float = 0
+  var lastT = CACurrentMediaTime()
+  var stillFrames = 0
+  var renderScale: Float = 0.4   // 화면 대비 경로 추적 해상도 (레티나 3200x1800 → 1280x720)
+  var displayScale: Float = 0.67   // 노이즈 제거 출력 = 화면 x 이 값, 그 뒤 MetalFX 공간 확대 (1 이면 끔)
+  var ldr: MTLTexture?
+  var spatial: MTLFXSpatialScaler?
+  var hud: NSTextField!
+  var fpsAcc = 0.0, fpsN = 0, fpsShow = 0.0
+  var probeIn: MTLBuffer!, probeDir: MTLBuffer!, probeOut: MTLBuffer!
+  var lastProbe: [Float] = [-1, -1, -1, -1, -1]
+  var inflight = DispatchSemaphore(value: 2)
+  var lastMove = CACurrentMediaTime()
+  var autoShot = 0, autoPath = "", ticks = 0, autoMove = false, rendered = 0, gpuTimes = [Double](), t0Test = CACurrentMediaTime()
+  var frameTimes = [Double]()
+
+  init(frame: NSRect, renderer: Renderer, cam: Camera) {
+    r = renderer; self.cam = cam
+    super.init(frame: frame)
+    wantsLayer = true
+    let l = CAMetalLayer(); l.device = r.device; l.pixelFormat = .bgra8Unorm; l.framebufferOnly = false; l.maximumDrawableCount = 3
+    l.colorspace = CGColorSpace(name: CGColorSpace.sRGB)
+    layer = l
+    hud = NSTextField(labelWithString: ""); hud.textColor = .white; hud.font = .monospacedSystemFont(ofSize: 11, weight: .regular)
+    hud.frame = NSRect(x: 8, y: 8, width: 900, height: 34); hud.autoresizingMask = [.maxXMargin, .maxYMargin]; addSubview(hud)
+    probeIn = r.device.makeBuffer(length: 16 * 8, options: .storageModeShared); probeDir = r.device.makeBuffer(length: 16 * 8, options: .storageModeShared); probeOut = r.device.makeBuffer(length: 4 * 8, options: .storageModeShared)
+    let dl = displayLink(target: self, selector: #selector(tick)); dl.add(to: .main, forMode: .common)
+  }
+  required init?(coder: NSCoder) { fatalError() }
+  override var acceptsFirstResponder: Bool { true }
+  override func makeBackingLayer() -> CALayer { CAMetalLayer() }
+
+  func sizes() -> (SIMD2<Int>, SIMD2<Int>, SIMD2<Int>) {
+    let s = convertToBacking(bounds).size
+    let scr = SIMD2(max(64, Int(s.width)), max(64, Int(s.height)))
+    let out = displayScale < 0.999 ? SIMD2(Int(Float(scr.x) * displayScale), Int(Float(scr.y) * displayScale)) : scr
+    let rs = SIMD2(max(32, Int(Float(scr.x) * renderScale)), max(32, Int(Float(scr.y) * renderScale)))
+    return (rs, out, scr)
+  }
+  func makeSpatial(_ out: SIMD2<Int>, _ scr: SIMD2<Int>) {
+    spatial = nil; ldr = nil
+    guard out != scr else { return }
+    let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: out.x, height: out.y, mipmapped: false); d.usage = [.shaderRead, .shaderWrite, .renderTarget]; d.storageMode = .private
+    ldr = r.device.makeTexture(descriptor: d)
+    let sd = MTLFXSpatialScalerDescriptor(); sd.colorTextureFormat = .bgra8Unorm; sd.outputTextureFormat = .bgra8Unorm
+    sd.inputWidth = out.x; sd.inputHeight = out.y; sd.outputWidth = scr.x; sd.outputHeight = scr.y; sd.colorProcessingMode = .perceptual
+    spatial = sd.makeSpatialScaler(device: r.device)
+  }
+
+  @objc func tick() {
+    let (rs, out, scr) = sizes()
+    if out != r.outSize || rs != r.renderSize || layerM.drawableSize.width != CGFloat(scr.x) { layerM.drawableSize = CGSize(width: scr.x, height: scr.y); r.resize(render: rs, output: out); makeSpatial(out, scr) }
+    let now = CACurrentMediaTime(); let dt = Float(min(0.1, now - lastT)); lastT = now
+    if autoMove { cam.yaw += 0.25 * dt }
+    r.sky.wind += dt * 0.0023   // 구름이 바람 따라 흐름 (2.3 m/s, findings KMA 값과 같은 크기, 높은 구름 바람은 더 셈 — 어림)
+    let moved = update(dt) || autoMove
+    if moved { stillFrames = 0; r.accumN = 0; lastMove = now } else { stillFrames += 1 }
+    // 0.3 s 넘게 멈추면 누적 (경로 추적 기준 화질로 수렴)
+    let accumulate = (now - lastMove) > 0.35 && stillFrames > 8
+    if !accumulate && r.accumN > 0 { r.accumN = 0 }
+    guard inflight.wait(timeout: .now()) == .success else { return }
+    guard let drawable = layerM.nextDrawable(), let cb = r.queue.makeCommandBuffer() else { inflight.signal(); return }
+    // 발밑 / 앞 질의 (결과는 다음 프레임에 씀)
+    encodeProbe(cb)
+    r.encodeFrame(cb, cam: cam, accumulate: accumulate)
+    if r.autoExposure { r.encodeMeter(cb) }
+    if let sp = spatial, let l = ldr {
+      r.encodePresent(cb, src: r.displaySource, dst: l)
+      sp.colorTexture = l; sp.outputTexture = drawable.texture; sp.inputContentWidth = l.width; sp.inputContentHeight = l.height
+      sp.encode(commandBuffer: cb)
+    } else { r.encodePresent(cb, src: r.displaySource, dst: drawable.texture) }
+    ticks += 1
+    if autoShot > 0 && ticks == autoShot {   // 자체 시험: 이 프레임의 화면을 PNG 로 저장하고 끝냄
+      let tex = drawable.texture, path = autoPath
+      cb.addCompletedHandler { _ in DispatchQueue.main.async { savePNG(tex, path); let ft = self.frameTimes.sorted(); let gt = self.gpuTimes.sorted(); let el = CACurrentMediaTime() - self.t0Test; _ = ft
+          log(String(format: "창 시험: 틱 %d, 그린 프레임 %d (%.1f fps 평균), GPU 가운데 %.1f ms (p90 %.1f), 화면 %dx%d, 노이즈 제거 출력 %dx%d, 렌더 %dx%d, 움직임 %@ → %@", self.ticks, self.rendered, Double(self.rendered - 60) / el, gt.isEmpty ? 0 : gt[gt.count / 2] * 1000, gt.isEmpty ? 0 : gt[gt.count * 9 / 10] * 1000, tex.width, tex.height, out.x, out.y, rs.x, rs.y, self.autoMove ? "켬" : "끔", path)); exit(0) } }
+    }
+    if ticks > 5 { frameTimes.append(Double(dt)) }
+    cb.present(drawable)
+    let t0 = now
+    cb.addCompletedHandler { [weak self] c in
+      guard let self else { return }
+      let gpu = c.gpuEndTime - c.gpuStartTime
+      let p = self.probeOut.contents().assumingMemoryBound(to: Float.self); let v = (0..<5).map { p[$0] }
+      let ev = self.r.meteredEV()
+      DispatchQueue.main.async { self.rendered += 1; if self.rendered == 60 { self.t0Test = CACurrentMediaTime() }; if self.ticks > 30 { self.gpuTimes.append(gpu) }; self.lastProbe = v; if self.r.autoExposure && self.r.accumN == 0 { let d = ev - self.r.sky.ev100; if abs(d) > 0.02 { self.r.sky.ev100 += d * 0.08 } }; self.fpsAcc += gpu; self.fpsN += 1; if self.fpsN >= 20 { self.fpsShow = self.fpsAcc / Double(self.fpsN); self.fpsAcc = 0; self.fpsN = 0 } }
+      self.inflight.signal(); _ = t0
+    }
+    cb.commit()
+    let mode = (walk ? "걷기" : "날기") + String(format: " 출력 x%.2f", displayScale)
+    hud.stringValue = String(format: "GPU %.1f ms  렌더 %dx%d → %dx%d  %@  누적 %d  |  %04d-%02d-%02d %.2f시 해 고도 %.1f° 방위 %.0f°  EV %.1f  가시 %.0f km  |  위치 %.1f %.1f %.1f",
+                         fpsShow * 1000, rs.x, rs.y, out.x, out.y, mode, r.accumN, r.sky.year, r.sky.month, r.sky.day, r.sky.hour, r.sunInfo.alt, r.sunInfo.az, r.sky.ev100, r.sky.visibilityKm, cam.pos.x, cam.pos.y, cam.pos.z)
+  }
+
+  func encodeProbe(_ cb: MTLCommandBuffer) {
+    let o = probeIn.contents().assumingMemoryBound(to: SIMD4<Float>.self), d = probeDir.contents().assumingMemoryBound(to: SIMD4<Float>.self)
+    let f = SIMD3<Float>(sin(cam.yaw), 0, -cos(cam.yaw)), rgt = SIMD3<Float>(cos(cam.yaw), 0, sin(cam.yaw))
+    let eye = cam.pos
+    o[0] = SIMD4(eye, 50); d[0] = SIMD4(0, -1, 0, 0)                  // 발밑
+    o[1] = SIMD4(eye - SIMD3(0, 1.1, 0), 3); d[1] = SIMD4(f, 0)        // 앞 (무릎 위)
+    o[2] = SIMD4(eye - SIMD3(0, 1.1, 0), 3); d[2] = SIMD4(-f, 0)
+    o[3] = SIMD4(eye - SIMD3(0, 1.1, 0), 3); d[3] = SIMD4(rgt, 0)
+    o[4] = SIMD4(eye - SIMD3(0, 1.1, 0), 3); d[4] = SIMD4(-rgt, 0)
+    var n: UInt32 = 5
+    let e = cb.makeComputeCommandEncoder()!
+    e.setComputePipelineState(r.psoProbe); e.setBuffer(probeIn, offset: 0, index: 0); e.setBuffer(probeDir, offset: 0, index: 1); e.setBuffer(probeOut, offset: 0, index: 2)
+    e.setAccelerationStructure(r.world.tlas, bufferIndex: 3); e.useHeap(r.world.heap); e.setBytes(&n, length: 4, index: 4)
+    e.dispatchThreads(MTLSize(width: 5, height: 1, depth: 1), threadsPerThreadgroup: MTLSize(width: 32, height: 1, depth: 1)); e.endEncoding()
+  }
+
+  // 조작: WASD 이동, 마우스 시점 (클릭으로 잡기, Esc 풀기), Shift 달리기, F 걷기/날기, Space 점프/위, C 아래,
+  // [ ] 시각 -/+ 0.25 h, - = 노출, , . 가시거리, 1 2 3 렌더 배율 0.33 / 0.5 / 0.75, B 튐 수, P 촬영
+  func update(_ dt: Float) -> Bool {
+    var moved = false
+    let speedBase: Float = walk ? 1.4 : 12
+    let speed = speedBase * (keys.contains(56) || keys.contains(60) ? (walk ? 3.6 : 6) : 1)
+    let f = SIMD3<Float>(sin(cam.yaw), 0, -cos(cam.yaw)), rgt = SIMD3<Float>(cos(cam.yaw), 0, sin(cam.yaw))
+    var mv = SIMD3<Float>(0, 0, 0)
+    if keys.contains(13) { mv += f }; if keys.contains(1) { mv -= f }; if keys.contains(2) { mv += rgt }; if keys.contains(0) { mv -= rgt }
+    if !walk { if keys.contains(49) { mv.y += 1 }; if keys.contains(8) { mv.y -= 1 } }
+    if simd_length(mv) > 0 {
+      var step = normalize(mv) * speed * dt
+      if walk {   // 벽: 앞뒤좌우 질의가 0.35 m 안이면 그 방향 성분을 막음
+        let pr = lastProbe
+        let dirs: [(SIMD3<Float>, Float)] = [(f, pr[1]), (-f, pr[2]), (rgt, pr[3]), (-rgt, pr[4])]
+        for (d, dist) in dirs where dist > 0 && dist < 0.35 + simd_length(step) { let c = dot(step, d); if c > 0 { step -= d * c } }
+      }
+      cam.pos += step; moved = true
+    }
+    if walk {
+      let ground = lastProbe[0]
+      let eyeH: Float = 1.65
+      if ground > 0 {
+        let target = cam.pos.y - ground + eyeH
+        if cam.pos.y < target + 0.02 && velY <= 0 { cam.pos.y += min(target - cam.pos.y, 0.5) * min(1, dt * 18); velY = 0; if keys.contains(49) { velY = 4.2 } }
+        else { velY -= 9.81 * dt }
+      } else { velY -= 9.81 * dt }
+      if velY != 0 { cam.pos.y += velY * dt; moved = true }
+    }
+    return moved
+  }
+
+  var r_ac = 0
+  override func keyDown(with e: NSEvent) {
+    keys.insert(e.keyCode)
+    switch e.charactersIgnoringModifiers ?? "" {
+    case "f": walk.toggle(); velY = 0
+    case "[": r.sky.hour -= 0.25; r.accumN = 0
+    case "]": r.sky.hour += 0.25; r.accumN = 0
+    case "-": r.exposureComp -= 0.25; r.accumN = 0
+    case "=": r.exposureComp += 0.25; r.accumN = 0
+    case "e": r.autoExposure.toggle()
+    case "n": r.forceNight = r.forceNight == 1 ? 0 : (r.forceNight == 0 ? -1 : 1); r.accumN = 0; r.skyDirty = true
+    case "l": r.season = 1 - r.season; r.accumN = 0
+    case "k": r.sky.cloudCover = r.sky.cloudCover >= 0.95 ? 0 : min(1, r.sky.cloudCover + 0.15); r.accumN = 0
+    case ",": r.sky.visibilityKm = max(2, r.sky.visibilityKm / 1.25); r.accumN = 0
+    case ".": r.sky.visibilityKm = min(200, r.sky.visibilityKm * 1.25); r.accumN = 0
+    case "1": renderScale = 0.333; case "2": renderScale = 0.5; case "3": renderScale = 0.75; case "4": renderScale = 1.0
+    case "9": displayScale = displayScale < 0.999 ? 1.0 : 0.67
+    case "b": r.maxBounces = r.maxBounces >= 6 ? 1 : r.maxBounces + 1; r.accumN = 0
+    case "p": print(String(format: "pose %.3f,%.3f,%.3f,%.4f,%.4f,%.2f", cam.pos.x, cam.pos.y, cam.pos.z, cam.yaw, cam.pitch, cam.fovY * 180 / .pi))
+    default: break
+    }
+    if e.keyCode == 53 { release() }
+  }
+  override func keyUp(with e: NSEvent) { keys.remove(e.keyCode) }
+  override func flagsChanged(with e: NSEvent) { if e.modifierFlags.contains(.shift) { keys.insert(56) } else { keys.remove(56) } }
+  override func mouseDown(with e: NSEvent) { if !captured { captured = true; NSCursor.hide(); CGAssociateMouseAndMouseCursorPosition(0) } }
+  func release() { if captured { captured = false; NSCursor.unhide(); CGAssociateMouseAndMouseCursorPosition(1) } }
+  override func mouseMoved(with e: NSEvent) { look(e) }
+  override func mouseDragged(with e: NSEvent) { look(e) }
+  func look(_ e: NSEvent) {
+    guard captured else { return }
+    cam.yaw += Float(e.deltaX) * 0.0022; cam.pitch = max(-1.5, min(1.5, cam.pitch - Float(e.deltaY) * 0.0022))
+    r.accumN = 0; stillFrames = 0; lastMove = CACurrentMediaTime()
+  }
+  override func scrollWheel(with e: NSEvent) { cam.fovY = max(10 * .pi / 180, min(100 * .pi / 180, cam.fovY - Float(e.scrollingDeltaY) * 0.002)); r.accumN = 0; lastMove = CACurrentMediaTime() }
+}
+
+final class AppDelegate: NSObject, NSApplicationDelegate {
+  var window: NSWindow!
+  let make: () -> GameView
+  init(make: @escaping () -> GameView) { self.make = make }
+  func applicationDidFinishLaunching(_ n: Notification) {
+    let v = make()
+    window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1600, height: 900), styleMask: [.titled, .closable, .resizable, .miniaturizable], backing: .buffered, defer: false)
+    window.title = "CAU — 실시간 경로 추적"; window.contentView = v; window.acceptsMouseMovedEvents = true; window.center(); window.makeKeyAndOrderFront(nil)
+    window.makeFirstResponder(v)
+    NSApp.activate(ignoringOtherApps: true)
+  }
+  func applicationShouldTerminateAfterLastWindowClosed(_ s: NSApplication) -> Bool { true }
+}
