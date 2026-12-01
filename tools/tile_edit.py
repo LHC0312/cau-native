@@ -57,7 +57,17 @@ if J.get('slits'):
     print('포장 사이 가는 틈 메움', n, '곳', round(area, 1), 'm2')
 # 11-25 "surface": {"over": "road", "dy": 0.17} 항목 = 타일이 없는 (또는 다른 판이 덮던) 다각형에 새 면 (차도 면 + dy 높이, 1 m 격자 조각 제약 들로네). 보도처럼 차도를 따라 기우는 면
 _RS = None
-def road_y(x, z):
+_HU = None
+def hump_dh(x, z):   # 12-02: 차도 돋움 (road_surface humps) 은 보도 / 화단 높이에 안 넣음
+    global _HU
+    if _HU is None: _HU = json.load(open(NAT + '/data/road_surface.json')).get('humps', [])
+    d = 0.0
+    for h in _HU:
+        u, v = (x, z) if h['axis'] == 'x' else (z, x)
+        if h['a0'] <= v <= h['a1'] and h['lo'] <= u <= h['hi']: d = max(d, h['dh'] * min(1.0, (u - h['lo']) / h['ramp'], (h['hi'] - u) / h['ramp']))
+    return d
+def road_y(x, z): return road_y0(x, z) - hump_dh(x, z)
+def road_y0(x, z):
     global _RS
     if _RS is None:
         T_ = np.array(json.load(open(NAT + '/data/road_surface.json'))['tris']).reshape(-1, 3, 3); _RS = (T_, cKDTree(T_.mean(1)[:, [0, 2]]))
@@ -87,7 +97,9 @@ def surface_item(it):
         BL = shapely.LineString([(p[0], p[1]) for p in bk['line']]); BY = [p[2] for p in bk['line']]
         cum = np.r_[0, np.cumsum([np.hypot(bk['line'][i + 1][0] - bk['line'][i][0], bk['line'][i + 1][1] - bk['line'][i][1]) for i in range(len(BY) - 1)])]
         flat = bk.get('flat', 0.0)
+    ylin = it['surface'].get('y_lin')   # 12-02: [[z, y], ...] z 로 곧게 (차도 아닌 면, 예: 정밀 데크 높이에 맞춘 주차장 띠)
     def hy(x, z):
+        if ylin: return float(np.interp(z, [p[0] for p in ylin], [p[1] for p in ylin]))
         yf = road_y(x, z) + dy
         if not bk: return yf
         pt = shapely.Point(x, z); db = BL.distance(pt); df = max(0.0, road_union().distance(pt) - flat)

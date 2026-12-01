@@ -111,15 +111,31 @@ def hy(x, z):
     q = [H[j, i], H[j, i + 1], H[j + 1, i], H[j + 1, i + 1]]; w = [(1 - u) * (1 - v), u * (1 - v), (1 - u) * v, u * v]
     q = [(a, b) for a, b in zip(q, w) if not np.isnan(a)]
     return sum(a * b for a, b in q) / sum(b for a, b in q) if q else np.nan
+# 12-02 돋움 (data/road_humps.json): 고원식 건널목 / 과속방지턱 = 차도 면 자체를 올림 (전엔 칠만 납작, pano11757 az262 사진 = 노랑 비탈 띠 + 흰 윗면)
+#  축 (x 또는 z) 방향 [lo, hi] 안, 다른 축 [a0, a1] 안에서 높이 dh, 양 끝 ramp m 은 곧은 비탈. 꺾이는 선은 격자 나눔선에 넣어 모서리가 또렷
+HUMPS = json.load(open(NAT + '/data/road_humps.json'))['items'] if os.path.exists(NAT + '/data/road_humps.json') else []
+def hump(x, z):
+    d = 0.0
+    for h in HUMPS:
+        u, v = (x, z) if h['axis'] == 'x' else (z, x)
+        if h['a0'] <= v <= h['a1'] and h['lo'] <= u <= h['hi']: d = max(d, h['dh'] * min(1.0, (u - h['lo']) / h['ramp'], (h['hi'] - u) / h['ramp']))
+    return d
+_hy0 = hy
+def hy(x, z): return _hy0(x, z) + hump(x, z)
 # 1 m 격자 조각마다 제약 들로네
 out = []
 G = 1.0
 x0, z0, x1, z1 = F.bounds
-for gi in np.arange(np.floor(x0), x1 + G, G):
-    col = F.intersection(box(gi, z0 - 1, gi + G, z1 + 1))
+def cuts(a, b, axis):
+    c = set(np.arange(np.floor(a), b + G, G).round(4))
+    for h in HUMPS:
+        if h['axis'] == axis: c |= {round(h['lo'], 4), round(h['lo'] + h['ramp'], 4), round(h['hi'] - h['ramp'], 4), round(h['hi'], 4)}
+    c = sorted(v for v in c if a - G <= v <= b + G); return list(zip(c[:-1], c[1:]))
+for gi, gi1 in cuts(x0, x1, 'x'):
+    col = F.intersection(box(gi, z0 - 1, gi1, z1 + 1))
     if col.is_empty: continue
-    for gj in np.arange(np.floor(z0), z1 + G, G):
-        cell = col.intersection(box(gi, gj, gi + G, gj + G))
+    for gj, gj1 in cuts(z0, z1, 'z'):
+        cell = col.intersection(box(gi, gj, gi1, gj1))
         if cell.is_empty or cell.area < 1e-5: continue
         for pg in getattr(cell, 'geoms', [cell]):
             if pg.geom_type != 'Polygon' or pg.area < 1e-5: continue
@@ -133,4 +149,4 @@ for gi in np.arange(np.floor(x0), x1 + G, G):
                 if nrm[1] < 0: v = v[::-1]
                 out += v
 print('삼각형', len(out) // 3)
-json.dump({'note': 'tools/road_surface.py 가 만듦 (GP.road.xodr 를 한 장으로 다시 지음). 꼭짓점 [x, y, z] 셋씩', 'tris': np.round(np.array(out), 4).ravel().tolist()}, open(NAT + '/data/road_surface.json', 'w'))
+json.dump({'note': 'tools/road_surface.py 가 만듦 (GP.road.xodr 를 한 장으로 다시 지음). 꼭짓점 [x, y, z] 셋씩. humps = 올린 돋움 (tile_edit.py 는 보도 높이에서 뺌)', 'humps': HUMPS, 'tris': np.round(np.array(out), 4).ravel().tolist()}, open(NAT + '/data/road_surface.json', 'w'))

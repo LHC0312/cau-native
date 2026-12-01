@@ -29,6 +29,8 @@ enum GroundMarks {
       let onRoad = (ln["on_road"] as? Bool ?? false) && Surround.roadRebuilt   // 11-25: 차도 표시 = 다시 지은 차도 면 + 1.2 cm (고정 y 는 차도 높이가 바뀌면 뜸, pano11757 건널목)
       let lift = Float(ln["lift"] as? Double ?? 0.003)   // 12-02: 차도 위 높이 (도랑 띠 1.5 mm < 칠 3 mm)
       let fixY = onRoad ? nil : (ln["y"] as? Double).map { Float($0) }, tiled = (ln["tile"] as? Int ?? 1) != 0
+      let ylin = (ln["y_lin"] as? [[Double]])?.map { (Float($0[0]), Float($0[1])) }   // 12-02: [[z, y]...] z 로 곧게 (정밀 데크 위 주차 칸 선)
+      func yl(_ z: Float) -> Float? { guard let L = ylin, !L.isEmpty else { return nil }; if z <= L[0].0 { return L[0].1 }; for i in 1..<L.count where z <= L[i].0 { let t = (z - L[i - 1].0) / (L[i].0 - L[i - 1].0); return L[i - 1].1 + t * (L[i].1 - L[i - 1].1) }; return L.last!.1 }
       for k in 0..<(pts.count - 1) {
         let a = pts[k], b = pts[k + 1], L = length(b - a), u = (b - a) / L, v = SIMD2(-u.y, u.x)
         // 0.3 m 칸마다 판 하나 (땅을 따라 높이), 칸 사이 2 cm 줄눈
@@ -37,7 +39,7 @@ enum GroundMarks {
           let t1 = min(L, t + w)
           let c0 = a + u * t, c1 = a + u * t1, mid = (c0 + c1) / 2
           if CampusGround.topMat(mid.x, mid.y) == key { t = t1; continue }
-          func h(_ q: SIMD2<Float>) -> Float { if onRoad, let ry = Surround.roadY(q.x, q.y) { return ry + lift }   /* 12-02: 1.2 cm -> 3 mm (칠 두께, 뜬 판 그림자 테 r63) */; return fixY ?? (Campus.height(G, q.x, q.y) + 0.005) }
+          func h(_ q: SIMD2<Float>) -> Float { if onRoad, let ry = Surround.roadY(q.x, q.y) { return ry + lift }   /* 12-02: 1.2 cm -> 3 mm (칠 두께, 뜬 판 그림자 테 r63) */; if let y = yl(q.y) { return y + 0.004 }; return fixY ?? (Campus.height(G, q.x, q.y) + 0.005) }
           let hw: SIMD2<Float> = v * (w / 2), jt: Float = tiled ? 0.01 : 0
           let hi: SIMD2<Float> = v * (w / 2 - jt), uj: SIMD2<Float> = u * jt
           let q: [SIMD2<Float>] = [c0 - hw, c1 - hw, c1 + hw, c0 + hw]
@@ -54,6 +56,22 @@ enum GroundMarks {
           n += 1; t = t1
         }
       }
+    }
+    // 12-02 둥근 판 (discs): 맨홀 / 우수 뚜껑. on_road = 차도 면 + 4 mm, 아니면 캠퍼스 타일 윗면 + 4 mm (pano11757 az262 / az305 / az0)
+    for dk in (J["discs"] as? [[String: Any]]) ?? [] {
+      guard let c = dk["c"] as? [Double] else { continue }
+      let key = "disc|" + (dk["mat"] as? String ?? "iron")
+      if byMat[key] == nil {
+        var m = Material(); let a = (dk["albedo"] as? [Double]) ?? [0.05, 0.047, 0.043]
+        m.baseColor = SIMD4(Float(a[0]), Float(a[1]), Float(a[2]), 1); m.rough = 0.55; m.metal = 0.5; m.texBase = tex.index("metal")
+        byMat[key] = mats.count; mats.append(m); I.append([])
+      }
+      let cx = Float(c[0]), cz = Float(c[1]), r = Float(dk["r"] as? Double ?? 0.3), seg = 28, onRoad = (dk["on_road"] as? Bool ?? false) && Surround.roadRebuilt
+      func h(_ x: Float, _ z: Float) -> Float { if onRoad, let ry = Surround.roadY(x, z) { return ry + 0.004 }; return (CampusGround.surface(x, z) ?? Campus.height(G, x, z)) + 0.004 }
+      let s0 = UInt32(P.count); P.append(SIMD3(cx, h(cx, cz), cz)); N.append(SIMD3(0, 1, 0))
+      for k in 0..<seg { let a = Float(k) / Float(seg) * 2 * .pi, x = cx + cos(a) * r, z = cz + sin(a) * r; P.append(SIMD3(x, h(x, z), z)); N.append(SIMD3(0, 1, 0)) }
+      for k in 0..<seg { I[byMat[key]!] += [s0, s0 + 1 + UInt32((k + 1) % seg), s0 + 1 + UInt32(k)] }
+      n += 1
     }
     // 땅 판 (patches): 다각형을 높이 y 평판으로 (옛 높이장이 맞지 않는 곳, 재질 = mats.json 이름 또는 asphalt)
     for pt in (J["patches"] as? [[String: Any]]) ?? [] {

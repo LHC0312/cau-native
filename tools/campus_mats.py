@@ -68,6 +68,10 @@ EXTRA = {'granite_walk': {'albedo': [0.434, 0.466, 0.483], 'rough': 0.8, 'tex': 
          'src': '12-02 pano11757 섬 앞 보도 (사진 해 받은 보도 / 아스팔트 선형 밝기 비: az0 원근 2.42, 정사 47.52 3.4 -> 가운데 2.9 어림, 색 비는 아스팔트 대비 (0.95, 1.02, 1.05)) x 렌더 아스팔트 #6f6e6c (0.159). 결 = tools/walk_tex.py GraniteWalk (0.4 x 0.2 m 엇갈림, 실사 화강 Granite002A)'}}
 EXTRA['gutter_conc'] = {'albedo': [0.564, 0.557, 0.517], 'rough': 0.85, 'tex': 'concrete', 'kind': 0,
     'src': '12-02 pano11757 정사 (photo_ground 47.52) 연석 앞 베이지 콘크리트 도랑 띠: 보도 대비 밝기 1.22 (잼), 색 비 아스팔트 대비 (1.03, 1.01, 0.94) -> 보도 0.456 x 1.22 (어림)'}
+EXTRA['lot_grassblock'] = {'albedo': [0.09, 0.105, 0.092], 'rough': 0.9, 'tex': '', 'kind': 9,
+    'src': '12-02 정밀 데크 잔디블록과 같은 값 (Precise.swift lot: 드론 B10_000548 선형 가운데의 옆 포장 약 0.3 배, 어림), 셰이더 kind 9'}
+EXTRA['mark_blue'] = {'albedo': [0.035, 0.16, 0.42], 'rough': 0.6, 'tex': 'concrete', 'kind': 0,
+    'src': '12-02 장애인 주차 칸 파란 칠: 드론 B10_000548 / 파노 pano11757 az0 의 맑은 파랑 (선형 어림, 도료 색표 근처)'}
 for n, m_ in EXTRA.items(): out.setdefault(n, m_)
 json.dump({'note': 'tools/campus_mats.py 가 만듦 (손으로 고치지 말 것)', 'mats': out}, open(CG + '/native/data/campus/mats.json', 'w'), ensure_ascii=False, indent=1)
 for n, m in out.items(): print(n, m['albedo'], m['tex'], m['src'][:50])
