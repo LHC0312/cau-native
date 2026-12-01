@@ -32,6 +32,29 @@ enum Precise {
       if max(P[t].x, P[t + 1].x, P[t + 2].x) < -193.9 { continue }
       for i in t..<(t + 3) { let q = P[i]; if q.x > -194.1 && q.x < -141.5 && q.z > deckCut && q.z < 408.4 && q.y > 20 && q.y < 49.7 { P[i].z = deckCut } }
     }
+    // 310 낮은 덩이 아랫벽 남동 모퉁이 (12-02, pano11757 짝 r64 a305 / a315 / edge, 사용자 "이건 왜 지적 안 하고, 넘어가?"):
+    //  모형은 아랫벽 (y 48.05~56.93 짙은 화강) 과 그 위 탑 (56.93~102.35) 모퉁이가 같은 (-194.86, 411.44) 라 모퉁이가 섬 화단 앞 보도 한가운데 박힘.
+    //  사진: 모퉁이 세로 모서리가 높이 2~36 도 내내 방위 297.0 (모형 294.5, 같은 차 = 파노 기울기 아님, 같은 사진 북동 윤곽은 0~0.4 도로 맞음 = 방위 맞음),
+    //  모퉁이 밑은 화단 앞 연석 (잰 410.4) 의 생울타리에 가림, 문 밑 교차 x -196.4 (주차장 47.5), 드론 B30_001811 모퉁이 약 1.3 m 서쪽 (자세 오차 1.5 m 안),
+    //  11-05 findings b310 '이 파노에서 아랫덩이 위 끝이 모형보다 약 100 px 낮게 (멀게) 보임', 사진 남서쪽 처마 밑 짙은 세모 -> 아랫벽이 탑 밑으로 물러남.
+    //  아랫벽 삼각형 (세 꼭짓점 y <= 56.95) 의 모퉁이 꼭짓점만 (-196.3, 410.17) 로 (방위 297 위, 화단 앞 연석 0.2 m 뒤). 탑 / 북동 모서리 (-194.84, 396.98) 는 그대로 (동쪽 아랫벽은 6 도 돌아감, 사진 줄눈 기울기 차 0.3~0.7 도와 맞음)
+    let lowCornerOld = SIMD2<Float>(-194.86, 411.44), lowCornerNew = SIMD2<Float>(-196.3, 410.17), lowLedgeOld = SIMD2<Float>(-193.98, 411.91)
+    var soffit = [SIMD3<Float>]()
+    for t in stride(from: 0, to: P.count - 2, by: 3) {
+      let tri = [P[t], P[t + 1], P[t + 2]]
+      guard tri.allSatisfy({ $0.y <= 56.95 && $0.x > -239 && $0.x < -193.5 && $0.z > 388 && $0.z < 412.2 }) else { continue }
+      if tri.allSatisfy({ abs($0.y - 48.05) < 0.01 && $0.x > -196.5 && $0.z > 389 }) && tri.contains(where: { $0.z > 405 }) { P[t + 1] = P[t]; P[t + 2] = P[t]; continue }   // 동쪽 면 앞 48.05 받침 띠 (x -194.86~-193.94) 중 z 405 넘게 가는 두 장: 물러난 벽 앞 섬 화단 (47.85) 위로 판처럼 솟음 -> 뺌 (납작 삼각형). 404.5 북쪽 몫 (문 앞 밝은 띠, 사진 az305 u 1010~) 은 둠
+      for i in t..<(t + 3) {
+        let q = SIMD2(P[i].x, P[i].z)
+        if length(q - lowCornerOld) < 0.05 || length(q - lowLedgeOld) < 0.05 { P[i].x = lowCornerNew.x; P[i].z = lowCornerNew.y }
+      }
+    }
+    do {   // 물러난 몫의 처마 밑면 (y 56.93): 탑 밑 모서리 (-194.66, 411.55)-(-194.86, 411.44)-(-238.11, 388.52) 와 새 아랫벽 윗모서리 사이
+      let y: Float = 56.93, C = SIMD3<Float>(lowCornerNew.x, y, lowCornerNew.y)
+      for (a, b) in [(SIMD3<Float>(-194.66, y, 411.55), SIMD3<Float>(-194.86, y, 411.44)), (SIMD3<Float>(-194.86, y, 411.44), SIMD3<Float>(-238.11, y, 388.52))] {
+        if cross(b - a, C - a).y > 0 { soffit += [a, C, b] } else { soffit += [a, b, C] }   // 아래를 봄
+      }
+    }
     var I = [UInt32](); var G = [(start: Int, count: Int, mat: Int)](); var mats = [Material]()
     var railQ = [SIMD3<Float>]()
     let deckDbg = ProcessInfo.processInfo.environment["CAU_DECKDBG"] != nil
@@ -139,6 +162,11 @@ enum Precise {
       B.objs.append(ObjRec(geo: rg, xforms: [matrix_identity_float4x4], tints: [], mats: [rm], name: "precise railings"))
     }
     B.objs.append(ObjRec(geo: geo, xforms: [matrix_identity_float4x4], tints: [], mats: mats, name: "precise|310,204,208,dorm"))
+    if !soffit.isEmpty {
+      let sg = B.addGeo(positions: soffit, normals: nil, indices: (0..<UInt32(soffit.count)).map { $0 }, groups: [(0, soffit.count, 0)])
+      var sm = material("stone", M["stone"], tex); sm.flags = MatFlag.double
+      B.objs.append(ObjRec(geo: sg, xforms: [matrix_identity_float4x4], tints: [], mats: [sm], name: "precise 310 low wall soffit"))
+    }
     _ = Sculpture.add(B, root: root, tex: tex)
     Portico302.add(B, tex: tex)
     Pilotis305.add(B, tex: tex)   // 305 1 층 필로티 통로 (lite_skip fix 와 짝)   // 302 정문 (박공 + 돌기둥 + 유리 칸 창살)   // 잔디 위 강철 관 조형물 (data/sculpture_*.json)

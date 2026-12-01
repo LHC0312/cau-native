@@ -11,8 +11,9 @@ import ImageIO
 
 enum CampusGround {
   static let dir = CG_ROOT + "/sites/310/live/site/campus"
-  struct Grp { var mat: String; var cls: String; var P: [SIMD3<Float>]; var I: [UInt32] }
+  struct Grp { var mat: String; var cls: String; var P: [SIMD3<Float>]; var I: [UInt32]; var edit = false }   // edit = tile_edits add (고친 면, 땅 판 자르기에서 안 빠짐)
   static var groups = [Grp]()
+  static var editSurf = [[SIMD2<Float>]]()   // tile_edits "surface" 다각형 (12-02)
   // 윗면 높이 칸 (0.5 m)
   static var sx0: Float = 0, sz0: Float = 0, snx = 0, snz = 0
   static let sd: Float = 0.5
@@ -144,6 +145,7 @@ enum CampusGround {
       }
       if nSl > 0 { log("포장 사이 틈 타일로 메움 \(nSl) 곳") }
       for it in EI {
+        if it["surface"] != nil, let pg = it["poly"] as? [[Double]] { editSurf.append(pg.map { SIMD2(Float($0[0]), Float($0[1])) }) }   // 12-02: 새로 지은 면 다각형 (Roads 가 이 자리 보도 차로를 겹쳐 그리지 않게)
         let drops = ((it["drop"] as? [[Double]]) ?? []).map { SIMD3(Float($0[0]), Float($0[1]), Float($0[2])) }
         var nd = 0
         if !drops.isEmpty {
@@ -160,7 +162,7 @@ enum CampusGround {
         if let add = it["add"] as? [Double], add.count >= 9, let am = it["add_mat"] as? String {
           var P = [SIMD3<Float>](); var k = 0
           while k + 2 < add.count { P.append(SIMD3(Float(add[k]), Float(add[k + 1]), Float(add[k + 2]))); k += 3 }
-          groups.append(Grp(mat: am, cls: "plaza", P: P, I: (0..<UInt32(P.count)).map { $0 }))
+          groups.append(Grp(mat: am, cls: "plaza", P: P, I: (0..<UInt32(P.count)).map { $0 }, edit: true))
         }
         log("타일 고침 \(it["name"] as? String ?? ""): 뺀 삼각형 \(nd), 메운 삼각형 \(((it["add"] as? [Double])?.count ?? 0) / 9)")
       }
@@ -256,7 +258,7 @@ enum CampusGround {
     let soft: Set<String> = ["forest_floor", "lawn", "soil", "bare_soil", "shrub_bed", "topiary"]
     let R = 5, sd = Surround.sd
     var n = 0
-    for gi in groups.indices where soft.contains(groups[gi].mat) || groups[gi].cls == "zone_edge" {
+    for gi in groups.indices where (soft.contains(groups[gi].mat) || groups[gi].cls == "zone_edge") && !groups[gi].edit {   // 12-02: tile_edits 로 지은 면은 둘레 층 높이로 올리지 않음 (섬 잔디가 연석 위로 0.2 m 솟아 치마가 짙은 세모로 보였음, pano11757 az0)
       for vi in groups[gi].P.indices {
         let p = groups[gi].P[vi]
         let ci = Int(floor((p.x - Surround.sx0) / sd)), cj = Int(floor((p.z - Surround.sz0) / sd))
@@ -692,7 +694,7 @@ enum CampusGround {
       var k5 = 0
       while k5 + 2 < gI.count {
         let a = gP[Int(gI[k5])], b = gP[Int(gI[k5 + 1])], c = gP[Int(gI[k5 + 2])], cx = (a.x + b.x + c.x) / 3, cz = (a.z + b.z + c.z) / 3
-        if patchPolys.contains(where: { pg in [SIMD2(cx, cz), SIMD2(a.x, a.z), SIMD2(b.x, b.z), SIMD2(c.x, c.z)].contains(where: { GroundZones.inside($0, pg) }) }) { k5 += 3; continue }   // 땅 판 (ground_marks patches) 이 대신함
+        if !g.edit && patchPolys.contains(where: { pg in [SIMD2(cx, cz), SIMD2(a.x, a.z), SIMD2(b.x, b.z), SIMD2(c.x, c.z)].contains(where: { GroundZones.inside($0, pg) }) }) { k5 += 3; continue }   // 땅 판 (ground_marks patches) 이 대신함. 12-02: tile_edits 로 고친 면 (g.edit) 은 빼지 않음 — 310 옥상 주차장 데크 밑 판 (z ~413) 이 섬 / 보도 면을 통째로 빼 구멍 (pano11757 r63)
         // 연못 정원 판석 길 (data/pond_garden.json): 무게 중심이 길 안이고 세 꼭짓점이 길 + 0.5 m 안인 윗면 타일은 판석 판이 대신함 (11-21 짝 r50: 밑 포장 / 연석 줄이 판석 위로 밝은 줄로 비쳤음). 계단 / 벽 / 물은 둠
         if !["stair", "water"].contains(key) && topMat(cx, cz) != "stair" && PondGarden.inPath(SIMD2(cx, cz))   /* 11-22 pk12b: 판석은 계단 칸을 건너뛰니 그 칸 밑 타일은 둠 (계단 발치 검은 홈) */ && ([a, b, c].allSatisfy({ PondGarden.inPath(SIMD2($0.x, $0.z), margin: 0.5) }) || (2 * length(cross(b - a, c - a)) / 2 / max(length(b - a), length(c - b), length(a - c)) < 0.35 && [a, b, c].allSatisfy({ PondGarden.inPath(SIMD2($0.x, $0.z), margin: 1.5) }))) { k5 += 3; continue }   // 가는 띠 (폭 < 0.35 m, 연석 / 표시 줄) 는 무게 중심만 길 안이어도
         if let ov = overrides.first(where: { $0.from.contains(key) && cx >= $0.box.x && cz >= $0.box.y && cx <= $0.box.z && cz <= $0.box.w && ($0.poly.isEmpty || GroundZones.inside(SIMD2(cx, cz), $0.poly)) }) {

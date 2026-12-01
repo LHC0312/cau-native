@@ -27,6 +27,7 @@ enum GroundMarks {
       let pts = (ln["pts"] as! [[Double]]).map { SIMD2(Float($0[0]), Float($0[1])) }
       let w = Float(ln["w"] as? Double ?? 0.3)
       let onRoad = (ln["on_road"] as? Bool ?? false) && Surround.roadRebuilt   // 11-25: 차도 표시 = 다시 지은 차도 면 + 1.2 cm (고정 y 는 차도 높이가 바뀌면 뜸, pano11757 건널목)
+      let lift = Float(ln["lift"] as? Double ?? 0.003)   // 12-02: 차도 위 높이 (도랑 띠 1.5 mm < 칠 3 mm)
       let fixY = onRoad ? nil : (ln["y"] as? Double).map { Float($0) }, tiled = (ln["tile"] as? Int ?? 1) != 0
       for k in 0..<(pts.count - 1) {
         let a = pts[k], b = pts[k + 1], L = length(b - a), u = (b - a) / L, v = SIMD2(-u.y, u.x)
@@ -36,7 +37,7 @@ enum GroundMarks {
           let t1 = min(L, t + w)
           let c0 = a + u * t, c1 = a + u * t1, mid = (c0 + c1) / 2
           if CampusGround.topMat(mid.x, mid.y) == key { t = t1; continue }
-          func h(_ q: SIMD2<Float>) -> Float { if onRoad, let ry = Surround.roadY(q.x, q.y) { return ry + 0.003 }   /* 12-02: 1.2 cm -> 3 mm (칠 두께, 뜬 판 그림자 테 r63) */; return fixY ?? (Campus.height(G, q.x, q.y) + 0.005) }
+          func h(_ q: SIMD2<Float>) -> Float { if onRoad, let ry = Surround.roadY(q.x, q.y) { return ry + lift }   /* 12-02: 1.2 cm -> 3 mm (칠 두께, 뜬 판 그림자 테 r63) */; return fixY ?? (Campus.height(G, q.x, q.y) + 0.005) }
           let hw: SIMD2<Float> = v * (w / 2), jt: Float = tiled ? 0.01 : 0
           let hi: SIMD2<Float> = v * (w / 2 - jt), uj: SIMD2<Float> = u * jt
           let q: [SIMD2<Float>] = [c0 - hw, c1 - hw, c1 + hw, c0 + hw]

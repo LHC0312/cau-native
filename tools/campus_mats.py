@@ -63,5 +63,11 @@ for n in out:
 # 점자 블록: SCAN.units.tactile_rgb (11-15 photo)
 U = json.load(open(S + '/spec/params.json'))['SCAN']['units']
 if 'mark_tactile' in out: out['mark_tactile'].update({'albedo': v(U['tactile_rgb']), 'src': 'params SCAN.units.tactile_rgb (11-15 photo)'})
+# 네이티브만 쓰는 이름 (tile_edits 가 넣는 재질, 사이트 타일에 없음)
+EXTRA = {'granite_walk': {'albedo': [0.434, 0.466, 0.483], 'rough': 0.8, 'tex': 'granite_walk', 'kind': 0,
+         'src': '12-02 pano11757 섬 앞 보도 (사진 해 받은 보도 / 아스팔트 선형 밝기 비: az0 원근 2.42, 정사 47.52 3.4 -> 가운데 2.9 어림, 색 비는 아스팔트 대비 (0.95, 1.02, 1.05)) x 렌더 아스팔트 #6f6e6c (0.159). 결 = tools/walk_tex.py GraniteWalk (0.4 x 0.2 m 엇갈림, 실사 화강 Granite002A)'}}
+EXTRA['gutter_conc'] = {'albedo': [0.564, 0.557, 0.517], 'rough': 0.85, 'tex': 'concrete', 'kind': 0,
+    'src': '12-02 pano11757 정사 (photo_ground 47.52) 연석 앞 베이지 콘크리트 도랑 띠: 보도 대비 밝기 1.22 (잼), 색 비 아스팔트 대비 (1.03, 1.01, 0.94) -> 보도 0.456 x 1.22 (어림)'}
+for n, m_ in EXTRA.items(): out.setdefault(n, m_)
 json.dump({'note': 'tools/campus_mats.py 가 만듦 (손으로 고치지 말 것)', 'mats': out}, open(CG + '/native/data/campus/mats.json', 'w'), ensure_ascii=False, indent=1)
 for n, m in out.items(): print(n, m['albedo'], m['tex'], m['src'][:50])

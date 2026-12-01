@@ -45,7 +45,8 @@ enum Roads {
       let cen = (a + b + c + dd) / 4
       if CampusGround.loaded && CampusGround.covered(cen.x, cen.z) { return }   // 캠퍼스 타일 (차도, 연석, 칠 포함) 이 덮은 자리는 타일 몫
       if Surround.surfaceLo(cen.x, cen.z) != nil || Surround.surfaceLo(a.x, a.z) != nil || Surround.surfaceLo(c.x, c.z) != nil { return }   // 310 둘레 층이 땅을 지은 자리 (11-19: 두 층이 다른 높이로 겹쳐 쐐기 / 기운 판으로 보였음)
-      if CampusGround.patchCut.contains(where: { GroundZones.inside(SIMD2(cen.x, cen.z), $0) }) { return }   // 사진으로 잰 땅 판 (ground_marks patches cut_tiles) 자리
+      if CampusGround.patchCut.contains(where: { GroundZones.inside(SIMD2(cen.x, cen.z), $0) }) { return }
+      if CampusGround.editSurf.contains(where: { GroundZones.inside(SIMD2(cen.x, cen.z), $0) }) { return }   // 12-02: 사진으로 다시 지은 보도 / 화단 면 (tile_edits surface) 자리: 망 보도 차로가 0.26 m 위에 한 겹 더 (pano11757 섬 앞 보도)   // 사진으로 잰 땅 판 (ground_marks patches cut_tiles) 자리
       let n = normalize(cross(c - a, b - a)); let nn = n.y < 0 && abs(n.y) > 0.5 ? -n : n
       let base = UInt32(P.count); P += [a, b, c, dd]; N += [nn, nn, nn, nn]; I[g] += [base, base + 1, base + 2, base, base + 2, base + 3]
       if g <= 2 {   // 마스크: 네 꼭짓점 상자 칸

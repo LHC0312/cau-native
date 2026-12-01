@@ -334,19 +334,20 @@ enum PondGarden {
       for k in P.indices { N[k] = normalize(acc[key(P[k])]! + SIMD3(0, 1e-6, 0)) }
       return (P, N, I)
     }
-    var geos = [Int](); for k in 0..<3 { let (p, n, f) = angular(UInt64(3100 + k)); geos.append(B.addGeo(positions: p, normals: n, indices: f, groups: [(0, f.count, 0)])) }
-    var xf = [[simd_float4x4]](repeating: [], count: 3), tn = [[UInt32]](repeating: [], count: 3)
+    let NP = 6   // 12-02: 원형 3 -> 6 (바위 정원 8 개 넘게 놓으니 같은 꼴이 눈에 띔)
+    var geos = [Int](); for k in 0..<NP { let (p, n, f) = angular(UInt64(3100 + k)); geos.append(B.addGeo(positions: p, normals: n, indices: f, groups: [(0, f.count, 0)])) }
+    var xf = [[simd_float4x4]](repeating: [], count: NP), tn = [[UInt32]](repeating: [], count: NP)
     for (i, r) in R.enumerated() {
       guard let x = r["x"] as? Double, let z = r["z"] as? Double else { continue }
       let w = Float(r["w"] as? Double ?? 1), h = Float(r["h"] as? Double ?? 0.8), d = Float(r["d"] as? Double ?? 1), X = Float(x), Z = Float(z)
       let sy = h / 0.8
       var M = simd_float4x4(simd_quatf(angle: Float(r["yaw"] as? Double ?? 0) * .pi / 180, axis: SIMD3(0, 1, 0))) * simd_float4x4(diagonal: SIMD4(w / 2, sy, d / 2, 1))
       M.columns.3 = SIMD4(X, Gardens.groundY(X, Z) + 0.12 * sy, Z, 1)
-      xf[i % 3].append(M); let g: Float = [0.95, 1.05, 0.9, 1.1][i % 4]; tn[i % 3].append(packColor(SIMD3(g, g * 0.98, g * 0.94)))
+      xf[i % NP].append(M); let g: Float = [0.95, 1.05, 0.9, 1.1][i % 4]; tn[i % NP].append(packColor(SIMD3(g, g * 0.98, g * 0.94)))
     }
-    var m = Material(); m.baseColor = SIMD4(0.17, 0.155, 0.145, 1); m.rough = 0.8; m.texBase = tex.index("rockphoto")   // 11-25: 사진에서 자른 조경석 결 (pano11757 az225, tools/photo_tex.py) — 짙은 회갈 + 분홍 / 흰 맥
+    var m = Material(); m.baseColor = SIMD4(0.14, 0.148, 0.145, 1); m.rough = 0.8; m.texBase = tex.index("rockphoto")   /* 12-02 pano11757 az180: 해 받은 바위 윗면 / 아스팔트 선형 0.96, 색 비 아스팔트보다 덜 붉음 (r 0.90) -> 렌더 아스팔트 0.159 기준 찬 회색 (전 0.17 0.155 0.145 = 붉은 회갈) */   // 11-25: 사진에서 자른 조경석 결 (pano11757 az225, tools/photo_tex.py) — 짙은 회갈 + 분홍 / 흰 맥
     var n = 0
-    for k in 0..<3 where !xf[k].isEmpty { B.objs.append(ObjRec(geo: geos[k], xforms: xf[k], tints: tn[k], mats: [m], name: "place rocks \(k)")); n += xf[k].count }
+    for k in 0..<NP where !xf[k].isEmpty { B.objs.append(ObjRec(geo: geos[k], xforms: xf[k], tints: tn[k], mats: [m], name: "place rocks \(k)")); n += xf[k].count }
     return n
   }
 

@@ -86,6 +86,13 @@ for q in GMp:   # 찻길 판 높이 우선 (0.25 m 칸 가운데가 다각형 �
         A_ = np.c_[gx0 + (Ii[ok] + .5) * rd, gz0 + (Ji[ok] + .5) * rd, np.ones(ok.sum())]; cf = np.linalg.lstsq(A_, hv[ok], rcond=None)[0]
         H[Ji[~ok], Ii[~ok]] = cf[0] * (gx0 + (Ii[~ok] + .5) * rd) + cf[1] * (gz0 + (Ji[~ok] + .5) * rd) + cf[2]
         continue
+    if q.get('road_y') == 'edge':   # 12-02: 차도 끝에서 잰 가장자리 (edge 선, 높이 edge_y) 까지 곧게 기우는 판 (pano11757 진입로 끝 -> 옥상 주차장 데크 끝, 사진은 단 없이 이어짐)
+        Ji, Ii = J[inside], I[inside]; px_, pz_ = gx0 + (Ii + .5) * rd, gz0 + (Ji + .5) * rd
+        rr = ~np.isnan(H); rr[Ji, Ii] = False; RJ, RI = np.nonzero(rr); kd_r = cKDTree(np.c_[gx0 + (RI + .5) * rd, gz0 + (RJ + .5) * rd])
+        dr, ir = kd_r.query(np.c_[px_, pz_]); hr = H[RJ[ir], RI[ir]]
+        el = shapely.LineString(q['edge']); de = shapely.distance(shapely.points(px_, pz_), el)
+        H[Ji, Ii] = (hr * de + q['edge_y'] * dr) / np.maximum(dr + de, 1e-6)
+        continue
     H[J[inside], I[inside]] = q['y']
 # 빈 칸은 이웃 평균으로 몇 번 메움 (발자국 가장자리)
 for _ in range(6):
@@ -96,7 +103,7 @@ for _ in range(6):
         for di in (-1, 0, 1):
             v = P[1 + dj:1 + dj + nz, 1 + di:1 + di + nx]; ok = ~np.isnan(v); S[ok] += v[ok]; C[ok] += 1
     H[nanm & (C > 0)] = (S / np.maximum(C, 1))[nanm & (C > 0)]
-GMb = [(Polygon(q['poly']).buffer(0.05), q['y']) for q in GMp if q.get('road_y') != 'surface']
+GMb = [(Polygon(q['poly']).buffer(0.05), q['y']) for q in GMp if q.get('road_y') not in ('surface', 'edge')]
 def hy(x, z):
     for pq_, y_ in GMb:   # 찻길 판 안 / 가장자리 꼭짓점은 그 판 높이 (칸 보간이 가장자리에서 옆 낮은 칸과 섞여 데크 옆면이 드러났음)
         if pq_.contains(shapely.Point(x, z)): return y_

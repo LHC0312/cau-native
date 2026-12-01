@@ -7,11 +7,13 @@ CG = os.path.expanduser('~/Downloads/CG'); sys.path.insert(0, CG + '/3D-Dev-wt/g
 name, pn = sys.argv[1], sys.argv[2]; az, el, hf = map(float, sys.argv[3:6]); W, H = int(sys.argv[6]), int(sys.argv[7])
 quad = np.array([[float(v) for v in q.split(',')] for q in sys.argv[8].split()], np.float32); wm, hm = float(sys.argv[9]), float(sys.argv[10])
 ov = float(sys.argv[11]) if len(sys.argv) > 11 else 0.15
-P = {}
-for f in (CG + '/recon/atl/b310_surround/vr_poses.json', CG + '/recon/atl/pano_poses/poses.json'): P.update(json.load(open(f)))
-p = P[pn]; FX = json.load(open(CG + '/native/data/pose_fix.json')).get(pn, {})
-R = vrlib.rot_local_to_world(p['A0'] + FX.get('dA0', 0), p.get('tx', 0), p.get('ty', 0))
-img, _ = vrlib.Pano(CG + '/recon/vr_raw/' + pn).persp(R, az, el, hf, W, H)
+if os.path.isfile(pn): img = cv2.imread(pn)   # 12-02: 파노 이름 대신 그림 파일 (tools/photo_ground.py 땅 정사 그림 등, quad = 그 그림 화소, az el hfov W H 는 안 씀)
+else:
+    P = {}
+    for f in (CG + '/recon/atl/b310_surround/vr_poses.json', CG + '/recon/atl/pano_poses/poses.json'): P.update(json.load(open(f)))
+    p = P[pn]; FX = json.load(open(CG + '/native/data/pose_fix.json')).get(pn, {})
+    R = vrlib.rot_local_to_world(p['A0'] + FX.get('dA0', 0), p.get('tx', 0), p.get('ty', 0))
+    img, _ = vrlib.Pano(CG + '/recon/vr_raw/' + pn).persp(R, az, el, hf, W, H)
 ppm = 1024 / wm; TW, TH = 1024, int(round(hm * ppm))
 src = cv2.warpPerspective(img, cv2.getPerspectiveTransform(quad, np.float32([[0, 0], [TW, 0], [TW, TH], [0, TH]])), (TW, TH), flags=cv2.INTER_CUBIC).astype(np.float32) / 255
 lin = np.where(src <= 0.04045, src / 12.92, ((src + 0.055) / 1.055) ** 2.4)

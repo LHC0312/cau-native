@@ -68,10 +68,31 @@ def road_y(x, z):
         w0 = ((b[2] - c[2]) * (x - c[0]) + (c[0] - b[0]) * (z - c[2])) / det; w1 = ((c[2] - a[2]) * (x - c[0]) + (a[0] - c[0]) * (z - c[2])) / det; w2 = 1 - w0 - w1
         if min(w0, w1, w2) >= -1e-3: return w0 * a[1] + w1 * b[1] + w2 * c[1]
         d = -min(w0, w1, w2)
-        if best is None or d < best[0]: best = (d, w0 * a[1] + w1 * b[1] + w2 * c[1])
-    return best[1]   # 차도 밖 (가장자리 몇 cm) 은 가장 가까운 삼각형 평면 연장
+        # 12-02: 차도 밖은 그 삼각형 안 가장 가까운 점 높이 (음수 무게 0 으로 자르고 다시 맞춤). 전엔 삼각형 평면을 연장해 차도에서 몇 m 떨어진
+        #  화단 섬 (pano11757) 이 47.02~48.07 로 1 m 출렁 (구덩이 + 솟음)
+        ww = np.maximum([w0, w1, w2], 0); ww = ww / ww.sum()
+        if best is None or d < best[0]: best = (d, ww[0] * a[1] + ww[1] * b[1] + ww[2] * c[1])
+    return best[1]
+_RU = None
+def road_union():
+    global _RU
+    if _RU is None:
+        T_ = np.array(json.load(open(NAT + '/data/road_surface.json'))['tris']).reshape(-1, 3, 3)
+        _RU = shapely.union_all(shapely.polygons(T_[:, :, [0, 2]])).buffer(0.02).buffer(-0.02)
+    return _RU
 def surface_item(it):
     poly = Polygon(it['poly']); dy = it['surface'].get('dy', 0.15); add = []
+    bk = it['surface'].get('back')   # 12-02: 비탈 (둑): 앞 = 차도 + dy, 차도에서 flat m 까지 평평 (연석 뒤 흙 띠), 그 뒤 'back' 선 (x, z, y) 높이까지 거리 비로 오름
+    if bk:
+        BL = shapely.LineString([(p[0], p[1]) for p in bk['line']]); BY = [p[2] for p in bk['line']]
+        cum = np.r_[0, np.cumsum([np.hypot(bk['line'][i + 1][0] - bk['line'][i][0], bk['line'][i + 1][1] - bk['line'][i][1]) for i in range(len(BY) - 1)])]
+        flat = bk.get('flat', 0.0)
+    def hy(x, z):
+        yf = road_y(x, z) + dy
+        if not bk: return yf
+        pt = shapely.Point(x, z); db = BL.distance(pt); df = max(0.0, road_union().distance(pt) - flat)
+        yb = float(np.interp(BL.project(pt), cum, BY))
+        return (yf * db + yb * df) / max(db + df, 1e-6)
     x0, z0, x1, z1 = poly.bounds
     for gi in np.arange(np.floor(x0), x1 + 1, 1.0):
         for gj in np.arange(np.floor(z0), z1 + 1, 1.0):
@@ -81,7 +102,7 @@ def surface_item(it):
                 for t in shapely.constrained_delaunay_triangles(pg).geoms:
                     cs = np.array(t.exterior.coords)[:3]
                     if Polygon(cs).area < 1e-7: continue
-                    v = [[float(x), float(road_y(x, z) + dy), float(z)] for x, z in cs]
+                    v = [[float(x), float(hy(x, z)), float(z)] for x, z in cs]
                     if np.cross(np.subtract(v[1], v[0]), np.subtract(v[2], v[0]))[1] < 0: v = v[::-1]
                     add += [round(c, 4) for q in v for c in q]
     # 다각형 안 옛 타일은 뺌 (무게중심)

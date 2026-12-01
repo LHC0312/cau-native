@@ -444,6 +444,7 @@ enum Lawn {
             var M = simd_float4x4(simd_quatf(angle: rng.r(0, 2 * .pi), axis: SIMD3(0, 1, 0)))
             let sc = rng.r(0.85, 1.2) * tall; M = M * simd_float4x4(diagonal: SIMD4(fs, sc, fs, 1))
             var gy = Campus.height(G, cx, cz)
+            if let m = CampusGround.topMat(cx, cz), soft.contains(m), let sy = CampusGround.surface(cx, cz), abs(sy - gy) < 3 { gy = sy }   // 12-02: 타일 윗면 위 (tile_edits 로 지은 섬 / 둑 면은 옛 땅보다 0.3~0.7 m 높아 풀이 묻혔음)
             for (pg, py) in lawnPatches where GroundZones.inside(SIMD2(cx, cz), pg) { gy = max(gy, py) }   // 잔디 땅 판 (ground_marks mat lawn) 위: 옛 땅은 판 - 5 cm 라 풀잎 반이 판 밑에 묻혔음 (11-24 203 남쪽 잔디)
             M.columns.3 = SIMD4(cx, gy, cz, 1)
             xf.append(M)
@@ -790,8 +791,26 @@ enum Lamps {
       guard let h = it["head"] as? [Double], let b = it["base"] as? [Double] else { continue }
       let mdl = it["model"] as? String ?? "M1", sp = spec[mdl] ?? (2000, 4000, 0.15)
       let hp = SIMD3(Float(h[0]), Float(h[1]), Float(h[2])), bp = SIMD3(Float(b[0]), Float(b[1]), Float(b[2]))
+      if mdl == "M2" || mdl == "M2L" {
+        // 12-02 차도 가로등 M2 (models: '굽은 팔 + 둥근 판 LED, CCTV 달린 것 있음'): 사진 pano11757 az298 / az318 = 은회색 가는 기둥이 위에서 굽어 (거위목) 납작한 원판 머리,
+        //  기둥 중간에 CCTV 상자 + 아래 작은 돔. 전엔 모든 등이 검은 원뿔 + 공 머리. 치수는 사진 화소 어림 (기둥 지름 약 0.12, 원판 지름 약 0.6, 팔 길이 = 밑-머리 수평 거리)
+        let up = SIMD3<Float>(0, 1, 0); var dh = SIMD3(hp.x - bp.x, 0, hp.z - bp.z)
+        if length(dh) < 0.1 { let az = Float(it["az"] as? Double ?? 0) * .pi / 180; dh = SIMD3(sin(az), 0, -cos(az)) * 0.5 }
+        let dir = normalize(dh), reach = max(0.3, length(dh)), top = hp.y + 0.07, M0 = matrix_identity_float4x4
+        let pts: [SIMD3<Float>] = [bp - SIMD3(0, 0.2, 0), bp + up * (top - bp.y - 0.9), bp + up * (top - bp.y - 0.3) + dir * (reach * 0.15), bp + up * (top - bp.y) + dir * (reach * 0.55), SIMD3(hp.x, top, hp.z) - dir * 0.05]
+        S.begin(2); S.tube(pts, segs: 14, radial: 10, rad: { 0.065 - 0.025 * $0 }, M: M0)
+        let rot = simd_quatf(angle: -atan2(dir.z, dir.x), axis: up)
+        S.ellipsoid(SIMD3(hp.x, top, hp.z) + dir * 0.18, SIMD3(0.31, 0.05, 0.3), rot: rot, seg: 20, M: M0)   // 원판 갓
+        S.begin(1); S.ellipsoid(SIMD3(hp.x, top - 0.035, hp.z) + dir * 0.18, SIMD3(0.26, 0.025, 0.25), rot: rot, seg: 20, M: M0)   // 빛 나는 판 (밑)
+        if (it["kind"] as? String ?? "").contains("CCTV") {
+          let c1 = bp + up * 2.35 + dir * 0.3, c2 = bp + up * 1.85 + dir * 0.2
+          S.begin(2); S.cone(bp + up * 2.35, c1 - dir * 0.12, r0: 0.03, r1: 0.025, seg: 6, M: M0); S.cone(bp + up * 1.95, c2 + up * 0.08, r0: 0.025, r1: 0.02, seg: 6, M: M0)
+          S.begin(3); S.ellipsoid(c1, SIMD3(0.2, 0.07, 0.08), rot: rot, seg: 12, M: M0); S.ellipsoid(c2, SIMD3(0.075, 0.08, 0.075), seg: 12, M: M0)
+        }
+      } else {
       S.begin(0); S.cone(bp - SIMD3(0, 0.2, 0), hp - SIMD3(0, sp.2, 0), r0: 0.07, r1: 0.05, seg: 10, M: matrix_identity_float4x4)
       S.begin(1); S.ellipsoid(hp, SIMD3(sp.2, sp.2 * 0.8, sp.2), seg: 12, M: matrix_identity_float4x4)
+      }
       if sp.0 > 0 { heads.append((hp, sp.0, kelvin(sp.1), sp.2)) }
     }
     var pole = Material(); pole.baseColor = SIMD4(0.05, 0.05, 0.05, 1); pole.metal = 0.5; pole.rough = 0.45
@@ -800,7 +819,9 @@ enum Lamps {
     if !heads.isEmpty { var sumI: Float = 0; for h in heads { let r2: Float = h.3 * h.3; sumI += h.1 / (4 * Float.pi) / (Float.pi * r2) }; avgI = sumI / Float(heads.count) }
     head.emissive = SIMD4(1.0, 0.85, 0.65, avgI)   // 머리 휘도 = 광도 / 머리 단면 (평균, 어림)
     let g = B.addGeo(positions: S.P, normals: S.N, indices: S.I, groups: S.G)
-    B.objs.append(ObjRec(geo: g, xforms: [matrix_identity_float4x4], tints: [], mats: [pole, head], name: "lamps"))
+    var pole2 = Material(); pole2.baseColor = SIMD4(0.32, 0.33, 0.34, 1); pole2.metal = 0.5; pole2.rough = 0.45   // M2 은회색 기둥 (사진, 어림)
+    var cctv = Material(); cctv.baseColor = SIMD4(0.6, 0.6, 0.58, 1); cctv.rough = 0.4
+    B.objs.append(ObjRec(geo: g, xforms: [matrix_identity_float4x4], tints: [], mats: [pole, head, pole2, cctv], name: "lamps"))
     gpu = heads.map { LampGPU(posFlux: SIMD4($0.0, $0.1), colRad: SIMD4($0.2, $0.3)) }
     return heads.count
   }

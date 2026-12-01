@@ -208,6 +208,9 @@ enum FacadeOverlay {
           quad(SIMD3(a.x, y0, a.y), SIMD3(b.x, y0, b.y), SIMD3(b.x, y1, b.y), SIMD3(a.x, y1, a.y), SIMD3(n.x, 0, n.y), g)
         }
         for k in 1..<(poly.count - 1) { let s = UInt32(P.count); P += [SIMD3(poly[0].x, y1, poly[0].y), SIMD3(poly[k].x, y1, poly[k].y), SIMD3(poly[k + 1].x, y1, poly[k + 1].y)]; N += [SIMD3(0, 1, 0), SIMD3(0, 1, 0), SIMD3(0, 1, 0)]; I[g] += [s, s + 2, s + 1] }
+        if it["bottom"] as? Bool ?? false {   // 12-02: 밑면 (차양처럼 올려다보는 상자)
+          for k in 1..<(poly.count - 1) { let s = UInt32(P.count); P += [SIMD3(poly[0].x, y0, poly[0].y), SIMD3(poly[k + 1].x, y0, poly[k + 1].y), SIMD3(poly[k].x, y0, poly[k].y)]; N += [SIMD3(0, -1, 0), SIMD3(0, -1, 0), SIMD3(0, -1, 0)]; I[g] += [s, s + 1, s + 2] }
+        }
         cnt += 1
       default: break
       }

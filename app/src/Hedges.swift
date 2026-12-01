@@ -150,7 +150,7 @@ enum Hedges {
     var core = Material(); core.baseColor = SIMD4(0.02, 0.025, 0.012, 1); core.rough = 0.95
     var brick = Material(); brick.baseColor = SIMD4(0.15, 0.065, 0.045, 1); brick.rough = 0.85; brick.texBase = tex.index("brick")   // pano11739 r17 짝: 색표 planter_brick (0.18, 0.055, 0.022) 은 주황이 셈 -> 사진 짙은 붉은 갈색 쪽 (어림)
     var cap = Material(); cap.baseColor = SIMD4(0.3, 0.29, 0.27, 1); cap.rough = 0.6; cap.texBase = tex.index("granite")
-    var kerb = Material(); kerb.baseColor = SIMD4(0.3, 0.295, 0.28, 1); kerb.rough = 0.7; kerb.texBase = tex.index("granite")
+    var kerb = Material(); kerb.baseColor = SIMD4(0.37, 0.375, 0.37, 1); kerb.rough = 0.65; kerb.texBase = tex.index("granite_fine")   // 12-02 (pano11757 az305): 연석 = 보도 블록보다 조금 짙은 고운 연회색 화강 (사진 보도 대비 약 0.85, 어림). 전 0.3 + 1.5 m 결은 거친 얼룩
     let geo = B.addGeo(positions: P, normals: N, colors: C, indices: flat, groups: groups)
     B.objs.append(ObjRec(geo: geo, xforms: [matrix_identity_float4x4], tints: [], mats: [leaf, core, brick, cap, kerb, { var m = Material(); m.baseColor = SIMD4(0.16, 0.15, 0.13, 1); m.rough = 0.85; m.texBase = tex.index("ledge"); return m }(),   // 11-25: 납작 돌 켜 쌓기 결 (tools/ledge_tex.py, pano11764 az295)
       { var m = Material(); m.baseColor = SIMD4(0.18, 0.075, 0.045, 1); m.rough = 0.65; return m }()], name: "hedges (photo)"))   // 11-25: 화분 갓 = 나무 벤치 널 (사진 pano11764 az295 갈색 널, 어림)
