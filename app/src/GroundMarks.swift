@@ -39,7 +39,7 @@ enum GroundMarks {
           let t1 = min(L, t + w)
           let c0 = a + u * t, c1 = a + u * t1, mid = (c0 + c1) / 2
           if CampusGround.topMat(mid.x, mid.y) == key { t = t1; continue }
-          func h(_ q: SIMD2<Float>) -> Float { if onRoad, let ry = Surround.roadY(q.x, q.y) { return ry + lift }   /* 12-02: 1.2 cm -> 3 mm (칠 두께, 뜬 판 그림자 테 r63) */; if let y = yl(q.y) { return y + 0.004 }; return fixY ?? (Campus.height(G, q.x, q.y) + 0.005) }
+          func h(_ q: SIMD2<Float>) -> Float { if onRoad, let ry = Surround.roadY(q.x, q.y) { return ry + lift }   /* 12-02: 1.2 cm -> 3 mm (칠 두께, 뜬 판 그림자 테 r63) */; if let y = yl(q.y) { return y + 0.004 }; if let y = fixY { return y }; if let y = CampusGround.surfaceLerp(q.x, q.y), abs(y - Campus.height(G, q.x, q.y)) < 3 { return y + 0.006 }; return Campus.height(G, q.x, q.y) + 0.005 }   /* 12-02: 높이 없는 표시는 타일 윗면 (옛 땅은 경사로 바닥 밑이라 점자 줄이 군데군데 묻혔음, pano11757 az170) */
           let hw: SIMD2<Float> = v * (w / 2), jt: Float = tiled ? 0.01 : 0
           let hi: SIMD2<Float> = v * (w / 2 - jt), uj: SIMD2<Float> = u * jt
           let q: [SIMD2<Float>] = [c0 - hw, c1 - hw, c1 + hw, c0 + hw]

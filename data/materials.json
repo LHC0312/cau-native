@@ -81,6 +81,12 @@
    "tile": 0.45,
    "normal": 0.6,
    "src": "12-02 연석용: 같은 Granite002A 를 0.45 m 로 (알갱이 약 6 mm, 사진 pano11757 연석 = 고운 연회색 화강, 1.5 m 판은 알갱이 2 cm 로 거칠어 큰 얼룩 덩이로 보였음)"
+  },
+  "granite_slab": {
+   "dir": "data/tex_gen/GraniteSlab",
+   "tile": 1.8,
+   "normal": 0.8,
+   "src": "12-02 tools/walk_tex.py GraniteSlab 0.6 0.6 1.8 0.05 0.004 0: 밝은 화강 판석 바둑판 (pano11757 az180 경사로 바닥 = 큰 판석 줄눈 격자) + 실사 화강 결"
   }
  }
 }

@@ -342,7 +342,7 @@ enum PondGarden {
       let w = Float(r["w"] as? Double ?? 1), h = Float(r["h"] as? Double ?? 0.8), d = Float(r["d"] as? Double ?? 1), X = Float(x), Z = Float(z)
       let sy = h / 0.8
       var M = simd_float4x4(simd_quatf(angle: Float(r["yaw"] as? Double ?? 0) * .pi / 180, axis: SIMD3(0, 1, 0))) * simd_float4x4(diagonal: SIMD4(w / 2, sy, d / 2, 1))
-      M.columns.3 = SIMD4(X, Gardens.groundY(X, Z) + 0.12 * sy, Z, 1)
+      M.columns.3 = SIMD4(X, Gardens.groundY(X, Z) + h - 0.85 * sy, Z, 1)   // 12-02: 땅 위 보이는 키 = h (원형 위 끝 0.85 x sy). 전엔 + 0.12 sy 라 1.21 h 로 솟아 바위가 이빨처럼 곧추섬 (pano11757 az115 / az240, 사진 = 반쯤 묻힌 낮은 바위)
       xf[i % NP].append(M); let g: Float = [0.95, 1.05, 0.9, 1.1][i % 4]; tn[i % NP].append(packColor(SIMD3(g, g * 0.98, g * 0.94)))
     }
     var m = Material(); m.baseColor = SIMD4(0.14, 0.148, 0.145, 1); m.rough = 0.8; m.texBase = tex.index("rockphoto")   /* 12-02 pano11757 az180: 해 받은 바위 윗면 / 아스팔트 선형 0.96, 색 비 아스팔트보다 덜 붉음 (r 0.90) -> 렌더 아스팔트 0.159 기준 찬 회색 (전 0.17 0.155 0.145 = 붉은 회갈) */   // 11-25: 사진에서 자른 조경석 결 (pano11757 az225, tools/photo_tex.py) — 짙은 회갈 + 분홍 / 흰 맥

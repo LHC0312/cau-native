@@ -1,11 +1,11 @@
 # 보도 화강 블록 결 (12-02): 실사 화강 결 (tex_dl Granite002A, 사진 PBR) 위에 사진에서 잰 블록 짜임을 얹음.
 #  pano11757 땅 정사 (photo_ground 47.52, 섬 앞 보도 x -190.5~-187.5): 블록 약 0.4 x 0.2 m 엇갈림 (긴 변 = 연석 방향), 줄눈 짙은 가는 선,
 #  블록마다 밝기 조금 다름. 사진 결을 그대로 쓰지 못한 까닭: 파노에서 5 m 넘게 떨어진 비스듬한 면이라 정사 그림이 방사 방향으로 번짐 (2.8 cm/화소)
-#  walk_tex.py 이름 블록가로m 블록세로m 타일m [밝기흔들림 0.06] [줄눈m 0.006]
+#  walk_tex.py 이름 블록가로m 블록세로m 타일m [밝기흔들림 0.06] [줄눈m 0.006] [줄 어긋남 비 0.5 (0 = 바둑판 판석)]
 #  출력 data/tex_gen/<이름>/<이름>_{Color,NormalGL,Roughness}.png
 import os, sys, numpy as np, cv2
 NAT = os.path.expanduser('~/Downloads/CG/native')
-name = sys.argv[1]; bw, bh, tile = map(float, sys.argv[2:5]); var = float(sys.argv[5]) if len(sys.argv) > 5 else 0.06; jw = float(sys.argv[6]) if len(sys.argv) > 6 else 0.006
+name = sys.argv[1]; bw, bh, tile = map(float, sys.argv[2:5]); var = float(sys.argv[5]) if len(sys.argv) > 5 else 0.06; jw = float(sys.argv[6]) if len(sys.argv) > 6 else 0.006; bond = float(sys.argv[7]) if len(sys.argv) > 7 else 0.5
 G = NAT + '/data/tex_dl/Granite002A/'
 def rd(suf, flag=cv2.IMREAD_COLOR): f = [x for x in os.listdir(G) if suf in x and x.endswith(('.png', '.jpg'))][0]; return cv2.imread(G + f, flag)
 N = 2048; ppm = N / tile
@@ -17,7 +17,7 @@ gc, gn, gr = fit(gc), fit(gn), fit(gr)
 lin = np.where(gc <= 0.04045, gc / 12.92, ((gc + 0.055) / 1.055) ** 2.4); lin = lin / lin.mean((0, 1))   # 결 비율만 (색은 재질 알베도)
 lin = 1 + (lin - 1) * 0.55   # 화강 알갱이 대비: 사진 보도는 멀리서 고른 연회색
 Y, X = np.mgrid[0:N, 0:N] / ppm   # m
-row = np.floor(Y / bh).astype(int); off = (row % 2) * bw / 2; col = np.floor((X + off) / bw).astype(int)
+row = np.floor(Y / bh).astype(int); off = (row % 2) * bw * bond; col = np.floor((X + off) / bw).astype(int)
 rng = np.random.default_rng(7); B = rng.normal(0, var, (row.max() + 1, col.max() + 2)); B[rng.random(B.shape) < 0.06] *= 2.2   # 가끔 더 다른 블록
 shade = 1 + B[row, col % (col.max() + 1)]
 du = np.minimum((X + off) % bw, bw - (X + off) % bw); dv = np.minimum(Y % bh, bh - Y % bh); d = np.minimum(du, dv)   # 줄눈까지 거리 m

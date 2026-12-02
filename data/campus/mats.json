@@ -118,8 +118,8 @@
     0.305
    ],
    "rough": 0.7,
-   "tex": "pavers",
-   "kind": 1,
+   "tex": "granite_slab",
+   "kind": 0,
    "src": "site ground_mats.js SCAN_KIND 고정 색 (11-15 photo)"
   },
   "granite_wall": {

@@ -126,7 +126,21 @@ def surface_item(it):
     it['drop'] = drop; it['add'] = add; it['add_mat'] = it['mat']
     print(it['name'], '새 면 (차도 +', dy, ')', len(add) // 9, '삼각형, 옛 타일 뺌', len(drop))
 done_fill = Polygon()   # 앞 항목이 메운 곳 (뒤 항목 구멍에서 뺌: 화단 / 포장 겹침 없이 맞닿음)
+def drop_only_item(it):   # 12-02: 다각형 안 타일 중 재질 (mats) 이 맞고 (steep 이면 가파른 면만) 인 삼각형을 뺌. 메움 없음
+    poly = Polygon(it['poly']); do = it['drop_only']; mats = set(do.get('mats', [])); x0, z0, x1, z1 = poly.bounds; drop = []
+    for cls, m, tr in tiles.load((x0, z0, x1, z1)):
+        if mats and m not in mats: continue
+        for t in tr:
+            c = t.mean(0)
+            if not poly.contains(shapely.Point(c[0], c[2])): continue
+            if do.get('steep'):
+                n = np.cross(t[1] - t[0], t[2] - t[0]); l = np.linalg.norm(n)
+                if l < 1e-12 or abs(n[1]) / l > 0.7: continue
+            drop.append([round(float(v), 3) for v in c])
+    it['drop'] = drop; it['add'] = []; it.pop('add_mat', None)
+    print(it['name'], '뺌', len(drop))
 for it in J['items']:
+    if it.get('drop_only'): drop_only_item(it); continue
     if it.get('surface'): surface_item(it); continue
     poly = Polygon(it['poly']); x0, z0, x1, z1 = poly.buffer(3).bounds
     T = tiles.load((x0, z0, x1, z1))

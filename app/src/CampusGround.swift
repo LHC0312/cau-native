@@ -50,6 +50,18 @@ enum CampusGround {
     let i = Int(floor((x - mx0) / mres)), j = Int(floor((z - mz0) / mres))
     return i >= 0 && j >= 0 && i < mw && j < mh && mask[j * mw + i] > 127
   }
+  // 12-02: 윗면 칸 가운데 값 겹선형 (평평 / 고른 비탈이면 정확). 땅 표시 (점자 줄 등) 가 옛 땅 대신 타일 윗면을 따르게
+  static func surfaceLerp(_ x: Float, _ z: Float) -> Float? {
+    guard !surf.isEmpty else { return nil }
+    let fx = (x - sx0) / sd - 0.5, fz = (z - sz0) / sd - 0.5, i = Int(floor(fx)), j = Int(floor(fz)), u = fx - Float(i), v = fz - Float(j)
+    var acc: Float = 0, wsum: Float = 0
+    for (di, dj, w) in [(0, 0, (1 - u) * (1 - v)), (1, 0, u * (1 - v)), (0, 1, (1 - u) * v), (1, 1, u * v)] {
+      let a = i + di, b = j + dj; guard a >= 0, b >= 0, a < snx, b < snz else { continue }
+      let y = surf[b * snx + a]; if y.isNaN || w <= 0 { continue }; acc += y * w; wsum += w
+    }
+    guard wsum > 0.3 else { return surface(x, z) }
+    return acc / wsum
+  }
   static func surface(_ x: Float, _ z: Float) -> Float? {
     guard !surf.isEmpty else { return nil }
     let i = Int(floor((x - sx0) / sd)), j = Int(floor((z - sz0) / sd))

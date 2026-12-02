@@ -10,7 +10,7 @@ def lin(h):
     c = [int(h[i:i + 2], 16) / 255 for i in (1, 3, 5)]
     return [round(((x + 0.055) / 1.055) ** 2.4 if x > 0.04045 else x / 12.92, 4) for x in c]
 # 재질 꼴 (질감 이름, 거칠기, kind): kind 1 = 절차 보도블록 줄눈
-LOOK = {'asphalt': ('asphalt', 0.9, 0), 'kerb': ('granite', 0.6, 0), 'stone_wall': ('granite', 0.75, 0), 'granite_wall': ('granite', 0.7, 0), 'granite_slab_light': ('pavers', 0.7, 1),
+LOOK = {'asphalt': ('asphalt', 0.9, 0), 'kerb': ('granite', 0.6, 0), 'stone_wall': ('granite', 0.75, 0), 'granite_wall': ('granite', 0.7, 0), 'granite_slab_light': ('granite_slab', 0.7, 0),   # 12-02: 결 PavingStones128 (작은 여러 색 돌) -> 실사 화강 판석 (pano11757 az180 경사로), 알베도는 11-15 잰 값 그대로
         'paving': ('pavers', 0.85, 1), 'brick_walk': ('pavers', 0.85, 1), 'brick_plaza': ('brick', 0.85, 1), 'brick_pink': ('brick', 0.85, 1), 'paver_grey': ('pavers', 0.85, 1), 'paving_beige': ('pavers', 0.85, 1),
         'red_pave': ('brick', 0.85, 1), 'stripe_z01': ('concrete_slab', 0.8, 0), 'stripe_z03': ('concrete_slab', 0.8, 0), 'stripe_z08_boul': ('concrete_slab', 0.8, 0), 'stripe_z08_fc302': ('concrete_slab', 0.8, 0),
         'conc_lot': ('concrete', 0.9, 0), 'mass_conc': ('concrete', 0.9, 0), 'concrete_wall': ('concrete', 0.85, 0), 'wall': ('concrete', 0.85, 0), 'wedge_light': ('concrete_slab', 0.8, 0), 'ramp_green': ('concrete', 0.8, 0),
