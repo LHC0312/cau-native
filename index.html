@@ -54,8 +54,8 @@ footer { max-width: 1080px; margin: 0 auto; padding: 24px; color: var(--muted); 
   <div class="in">
     <h1>중앙대 실사 캠퍼스</h1>
     <p>중앙대학교 서울캠퍼스를 걸어 다니는 macOS 게임. 사진에서 잰 자리와 재질로 짓고, 자체 경로 추적 엔진 (Swift + Metal) 으로 그립니다.</p>
-    <a class="btn" href="https://github.com/LHC0312/cau-native/releases/latest/download/CAU-native-macos.zip">macOS 용 내려받기</a>
-    <span class="meta">zip 187 MB · Apple Silicon · macOS 26 이상</span>
+    <a class="btn" href="https://github.com/LHC0312/cau-native/releases/latest/download/CAU-native-macos.dmg">macOS 용 내려받기 (.dmg)</a>
+    <span class="meta">193 MB · Apple Silicon (M1 이상) · macOS 26 이상</span>
   </div>
 </header>
 <main>
@@ -93,13 +93,12 @@ footer { max-width: 1080px; margin: 0 auto; padding: 24px; color: var(--muted); 
     <div>
       <h2>설치</h2>
       <ol>
-        <li>위 단추로 <code>CAU-native-macos.zip</code> 을 받아 압축을 풉니다 (예: <code>~/Downloads/CAU-native</code>).</li>
-        <li>서명하지 않은 실행 파일이라, 처음 한 번 터미널에서 내려받기 격리 표시를 풉니다:
-          <pre>xattr -dr com.apple.quarantine ~/Downloads/CAU-native</pre></li>
-        <li><code>CAU 실행.command</code> 를 두 번 누르거나 터미널에서:
-          <pre>~/Downloads/CAU-native/native/bin/cau play</pre></li>
+        <li>위 단추로 <code>CAU-native-macos.dmg</code> 를 받아 엽니다.</li>
+        <li><code>CAU.app</code> 을 옆의 <b>응용 프로그램</b> 폴더로 끌어 놓습니다.</li>
+        <li>처음 열 때: 개발자 서명 / 공증이 없는 앱이라 macOS 가 막습니다. <b>시스템 설정 &gt; 개인정보 보호 및 보안</b> 아래쪽에서 CAU 옆 <b>그래도 열기</b> 를 누르거나, 터미널에서 한 번:
+          <pre>xattr -dr com.apple.quarantine /Applications/CAU.app</pre></li>
       </ol>
-      <p class="note">필요: Apple Silicon Mac (M1 이상, M3 이상은 하드웨어 광선 추적으로 더 빠름), macOS 26 이상. 처음 켤 때 캠퍼스를 짓느라 수십 초 걸립니다.</p>
+      <p class="note">필요: Apple Silicon Mac, macOS 26 이상. M1 / M2 와 메모리 16 GB 이하 Mac 은 자동으로 가벼운 설정으로 돕니다. 처음 켤 때 캠퍼스를 짓느라 수십 초 걸립니다. 문제가 생기면 <code>~/Library/Logs/CAU-native.log</code> 를 보내 주세요.</p>
     </div>
     <div>
       <h2>조작</h2>
@@ -109,7 +108,7 @@ footer { max-width: 1080px; margin: 0 auto; padding: 24px; color: var(--muted); 
         <tr><th>F</th><td>걷기 / 날기 (날 때 Space 위, C 아래)</td></tr>
         <tr><th>[ ]</th><td>시각 15 분씩 앞뒤로</td></tr>
         <tr><th>- =</th><td>노출 보정 (E 자동 노출)</td></tr>
-        <tr><th>1 ~ 4</th><td>렌더 배율 0.33 / 0.5 / 0.75 / 1</td></tr>
+        <tr><th>1 ~ 4</th><td>렌더 배율 고정 0.33 / 0.5 / 0.75 / 1 (기본은 fps 에 맞춰 자동)</td></tr>
         <tr><th>P</th><td>지금 자리 출력</td></tr>
       </table>
       <p class="note">멈춰 서면 0.35 초 뒤부터 경로 추적이 쌓여 화질이 올라갑니다.</p>
