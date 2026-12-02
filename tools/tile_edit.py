@@ -98,7 +98,26 @@ def surface_item(it):
         cum = np.r_[0, np.cumsum([np.hypot(bk['line'][i + 1][0] - bk['line'][i][0], bk['line'][i + 1][1] - bk['line'][i][1]) for i in range(len(BY) - 1)])]
         flat = bk.get('flat', 0.0)
     ylin = it['surface'].get('y_lin')   # 12-02: [[z, y], ...] z 로 곧게 (차도 아닌 면, 예: 정밀 데크 높이에 맞춘 주차장 띠)
+    keep = it['surface'].get('keep')   # 12-02 Z05: 재질만 바꾸는 면: 높이 = 그 자리 옛 타일 윗면 (가파른 면 / 벽 빼고, 없으면 가까운 옛 꼭짓점), 둘레와 같은 높이로 이어짐
+    if keep:
+        bx0, bz0, bx1, bz1 = poly.buffer(1.5).bounds; KT = []
+        for cls, m, tr in tiles.load((bx0, bz0, bx1, bz1)):
+            if cls == 'wall' or cls == 'mark': continue
+            if isinstance(keep, dict) and keep.get('from') and cls + ':' + m not in keep['from']: continue   # 그 재질 면 높이만 (예: 골목 높이로 고른 화단)
+            n = np.cross(tr[:, 1] - tr[:, 0], tr[:, 2] - tr[:, 0]); fl = np.abs(n[:, 1]) > 0.5 * np.linalg.norm(n, axis=1)
+            KT += list(tr[fl])
+        KT = np.array(KT); KV = KT.reshape(-1, 3); Kkd = cKDTree(KV[:, [0, 2]])
+    def oldtop(x, z):
+        a, b, c = KT[:, 0], KT[:, 1], KT[:, 2]
+        v0 = c[:, [0, 2]] - a[:, [0, 2]]; v1 = b[:, [0, 2]] - a[:, [0, 2]]; v2 = np.array([x, z]) - a[:, [0, 2]]
+        d00 = (v0 * v0).sum(1); d01 = (v0 * v1).sum(1); d11 = (v1 * v1).sum(1); d20 = (v2 * v0).sum(1); d21 = (v2 * v1).sum(1)
+        den = d00 * d11 - d01 * d01; ok = np.abs(den) > 1e-12; den = np.where(ok, den, 1)
+        u = (d11 * d20 - d01 * d21) / den; v = (d00 * d21 - d01 * d20) / den; ins = ok & (u >= -1e-4) & (v >= -1e-4) & (u + v <= 1 + 1e-4)
+        if ins.any():
+            y = a[:, 1] + u * (c[:, 1] - a[:, 1]) + v * (b[:, 1] - a[:, 1]); return float(y[ins].max())
+        return float(KV[Kkd.query([x, z])[1], 1])
     def hy(x, z):
+        if keep: return oldtop(x, z) + it['surface'].get('dy', 0.0)
         if ylin: return float(np.interp(z, [p[0] for p in ylin], [p[1] for p in ylin]))
         yf = road_y(x, z) + dy
         if not bk: return yf

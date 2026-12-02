@@ -39,6 +39,12 @@ if os.path.exists(ent):
 for g in json.load(open(os.path.expanduser('~/Downloads/CG/sites/310/live/site/surround_layer/mesh.json')))['groups']:   # 둘레 층 유리 상자 (SFM.b5gbox 등)
     if g['mat'] == 'glass' and 'gbox' in g['id']:
         P = np.array(g['pos'], float).reshape(-1, 3)[:, [0, 2]]; h = cv2.convexHull(((P - [x0, z0]) * s).astype(np.float32)).astype(np.int32); cv2.fillPoly(bm, [h], 1)
+# 12-02 (B18, z05_walk pm18b / pm23a 가 주차된 차 안): data/cars.json 차 발자국 (길이 / 폭 + 0.5 m) 도 뺌
+for c in json.load(open(os.path.expanduser('~/Downloads/CG/native/data/cars.json')))['cars']:
+    if not (x0 - 5 < c['x'] < x1 + 5 and z0 - 5 < c['z'] < z1 + 5): continue
+    ca, sa = np.cos(c['yaw']), np.sin(c['yaw']); hl, hw = c['len'] / 2 + 0.5, c['wid'] / 2 + 0.5
+    cs = [(c['x'] + ca * u - sa * v, c['z'] + sa * u + ca * v) for u, v in ((hl, hw), (-hl, hw), (-hl, -hw), (hl, -hw))]
+    fillw(cs)
 ok &= bm == 0
 ok = cv2.erode(ok.astype(np.uint8), np.ones((5, 5), np.uint8)) > 0   # 가장자리 0.6 m 안 빼기
 n = 0

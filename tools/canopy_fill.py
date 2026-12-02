@@ -91,5 +91,19 @@ if os.path.exists(NAT + '/data/forest_polys.json'):
             if rng2.random() < it.get('pine_frac', 0): t['sp'] = 'pine'
             out.append(t)
         print(it['tag'], len(out) - n0)
+# 줄 나무 (data/forest_polys.json "rows", 12-02 Z05): 길가 나무 벽처럼 줄로 빽빽이 선 나무. 선 (lines) 을 따라 간격 spacing 마다 한 그루 (흔들기 없음: 좁은 띠라 옆으로 밀면 길 / 골목 위),
+#  수관이 겹쳐 이어진 초록 벽. 자리 = 정사 / 드론 띠 가운데 선 (손 점, 어림 1 m), 키 / 수관은 드론 사선 차 어림
+if os.path.exists(NAT + '/data/forest_polys.json'):
+    rng3 = np.random.default_rng(1202)
+    for it in json.load(open(NAT + '/data/forest_polys.json')).get('rows', []):
+        n0 = len(out); sp = it['spacing']
+        for ln in it['lines']:
+            P = np.array(ln, float); seg = np.linalg.norm(np.diff(P, axis=0), axis=1); L = seg.sum(); cum = np.concatenate([[0], np.cumsum(seg)])
+            for d in np.arange(sp / 2 if it.get('half_start', True) else 0, L + 1e-6, sp):
+                k = min(int(np.searchsorted(cum, d, 'right')) - 1, len(seg) - 1); t = (d - cum[k]) / seg[k]
+                x, z = P[k] + (P[k + 1] - P[k]) * t
+                out.append({'x': round(float(x), 2), 'z': round(float(z), 2), 'h': round(float(rng3.uniform(*it['h'])), 1), 'cr': round(float(rng3.uniform(*it['cr'])), 2),
+                            'src': f"forest_polys rows {it['tag']}: 줄 간격 {sp} m, 선 = 손 점 (어림 1 m), 키 / 수관 가정"})
+        print(it['tag'], len(out) - n0)
 json.dump({'note': 'tools/canopy_fill.py 가 만듦. Forest.add 가 trees.json 뒤에 더함. h = 땅 위 키 (y0 는 엔진이 땅에서), top = 해발 꼭대기', 'trees': out}, open(NAT + '/data/trees_extra.json', 'w'), ensure_ascii=False, indent=0)
 print('수관 화소 m2 %.0f, 빠진 덩이 m2 %.0f, 더한 나무 %d (Z12 %d)' % (can.sum() * 0.0625, miss.sum() * 0.0625, len(out), sum(1 for t in Z12 if t.get('status') == 'main')))

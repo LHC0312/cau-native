@@ -69,6 +69,17 @@ enum Campus {
         }
       }
     }
+    // 12-02 (z05_walk pm10d / pm13c, B18): 반쯤 덮인 칸 (건물 / 벽 가장자리) 에서 옛 땅 꼭짓점이 둘레 타일 윗면보다 솟아 포장 위에 흰 세모 피라미드가 섰음.
+    //  꼭짓점 둘레 2 x 2 칸 표본 (5 x 5) 중 40 % 넘게 타일이 덮고, 꼭짓점이 그 타일 가장 낮은 윗면보다 0.1 m 넘게 높으면 타일 밑 (- 0.03) 으로 내림. 올리지는 않음
+    var nLow = 0
+    if cut {
+      for j in 1..<(G.nz - 1) { for i in 1..<(G.nx - 1) {
+        let vx = G.x0 + Float(i) * G.d, vz = G.z0 + Float(j) * G.d, k = j * G.nx + i
+        var cov = 0, lo = Float.infinity
+        for u: Float in [-0.9, -0.45, 0, 0.45, 0.9] { for v: Float in [-0.9, -0.45, 0, 0.45, 0.9] { if let y = CampusGround.surface(vx + u * G.d, vz + v * G.d) { cov += 1; lo = min(lo, y) } } }
+        if cov >= 10 && G.h[k] > lo + 0.1 { P[k].y = lo - 0.03; nLow += 1 }
+      } }
+    }
     for j in 0..<(G.nz - 1) { for i in 0..<(G.nx - 1) {
       if cut {
         let x0 = G.x0 + Float(i) * G.d, z0 = G.z0 + Float(j) * G.d
@@ -85,7 +96,7 @@ enum Campus {
       let a = UInt32(j * G.nx + i), b = a + 1, c = a + UInt32(G.nx), d = c + 1
       I += [a, c, b, b, c, d]
     } }
-    if cut { log("타일이 덮어 뺀 옛 땅 칸 \(nCut), 옹벽이 지나는 높이 차 칸 \(nWall)") }
+    if cut { log("타일이 덮어 뺀 옛 땅 칸 \(nCut), 옹벽이 지나는 높이 차 칸 \(nWall), 타일 밑으로 내린 꼭짓점 \(nLow)") }
     let g = B.addGeo(positions: P, normals: N, indices: I, groups: [(0, I.count, 0)])
     B.objs.append(ObjRec(geo: g, xforms: [matrix_identity_float4x4], tints: [], mats: [mat], name: "terrain"))
   }

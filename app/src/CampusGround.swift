@@ -382,11 +382,11 @@ enum CampusGround {
   static func seamTri(_ g: Grp, _ k: Int) -> Bool {
     let ia = Int(g.I[k]), ib = Int(g.I[k + 1]), ic = Int(g.I[k + 2])
     let cx = (g.P[ia].x + g.P[ib].x + g.P[ic].x) / 3, cz = (g.P[ia].z + g.P[ib].z + g.P[ic].z) / 3
-    var ok = 0
+    var ok = 0, st = 0
     for d in [(Float(0.7), Float(0)), (-0.7, 0), (0, 0.7), (0, -0.7)] {
-      if let m = topMat(cx + d.0, cz + d.1), m.hasPrefix("stripe_z08") || m == "kerb" { ok += 1 }
+      if let m = topMat(cx + d.0, cz + d.1), m.hasPrefix("stripe_z08") || m == "kerb" { ok += 1; if m.hasPrefix("stripe_z08") { st += 1 } }
     }
-    return ok >= 3   // 이음 끝 (한 쪽이 화단 등) 조각도 잡게 넷 중 셋
+    return ok >= 3 && st >= 1   // 이음 끝 (한 쪽이 화단 등) 조각도 잡게 넷 중 셋. 12-02 (z05_walk tw2): 둘레가 모두 연석 (넓은 연석 타일, Z05 전산정보관 앞) 이면 이음이 아님 — 덮개가 밝은 쐐기로 섰음
   }
   static func seamPass() {
     seamPts = []
@@ -484,6 +484,19 @@ enum CampusGround {
     for f in (try? FileManager.default.contentsOfDirectory(atPath: dir)) ?? [] where f.hasPrefix("b") && f.hasSuffix(".json") {
       guard let d = try? Data(contentsOf: URL(fileURLWithPath: dir + "/" + f)), let J = try? JSONSerialization.jsonObject(with: d) as? [String: Any], let S = J["solids"] as? [[String: Any]] else { continue }
       for so in S where (so["layer"] as? String) == "L0" { if let o = so["outline"] as? [[Double]], o.count >= 3 { rings.append(o.map { SIMD2(Float($0[0]), Float($0[1])) }) } }
+    }
+    // 12-02 (z05_walk pm10d / tw2 / tw4, B18): 캠퍼스 밖 건물 (cau.json, Offcampus) 윤곽 안 옛 땅도. 마을 집 밑 옛 땅 꼭짓점이 골목 타일보다 높아 집 벽 밑에 흰 세모 피라미드가 섰음
+    if let d = try? Data(contentsOf: URL(fileURLWithPath: CG_ROOT + "/3D-Dev-wt/gfx/assets/cau/cau.json")), let J = try? JSONSerialization.jsonObject(with: d) as? [String: Any], let BL = J["buildings"] as? [[String: Any]] {
+      var excl = [(SIMD2<Float>, Float)]()   // 세우지 않는 건물 (data/bldg_exclude.json) 밑은 그대로 (안 내림: 건물 없이 구덩이가 됨)
+      if let ed = try? Data(contentsOf: URL(fileURLWithPath: CG_ROOT + "/native/data/bldg_exclude.json")), let EJ = try? JSONSerialization.jsonObject(with: ed) as? [String: Any], let EX = EJ["exclude"] as? [[String: Any]] {
+        for e in EX { if let c = e["c"] as? [Double], let r = e["r"] as? Double { excl.append((SIMD2(Float(c[0]), Float(c[1])), Float(r))) } }
+      }
+      for b in BL where (b["k"] as? String) != "university" {
+        guard let pp = b["p"] as? [[Double]], pp.count >= 3 else { continue }
+        let o = pp.map { SIMD2(Float($0[0]), Float($0[1])) }, c = o.reduce(SIMD2<Float>(0, 0), +) / Float(o.count)
+        if excl.contains(where: { length(c - $0.0) < $0.1 }) { continue }
+        rings.append(o)
+      }
     }
     var n = 0
     for r in rings {

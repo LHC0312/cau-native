@@ -74,7 +74,8 @@ else:
     if img is None: sys.exit('사진 없음 (드론 B 만 씀)')
     h0, w0 = img.shape[:2]; img = cv2.resize(img, (a.w, int(a.w * h0 / w0)), interpolation=cv2.INTER_AREA)
     cv2.imwrite(photo_p, img, [cv2.IMWRITE_JPEG_QUALITY, 92])
-    c = json.load(open(CG + '/sites/310/live/site/cams.json'))[a.name]   # 드론 B 자세 (맵 틀 p, dir, up, fov_v)
+    CJ = json.load(open(CG + '/sites/310/live/site/cams.json'))   # 드론 B 자세 (맵 틀 p, dir, up, fov_v)
+    c = CJ[a.name] if a.name in CJ else json.load(open(CG + '/sites/310/live/site/cams_joint.json'))[a.name]   # 12-02: 없으면 공동 최적화 자세 (왜곡 k 무시 -> 가장자리 어긋남)
     d = np.array(c['dir']); yaw = math.atan2(d[0], -d[2]); pitch = math.asin(max(-1, min(1, d[1])))
     eng += ['--pose', f"{c['p'][0]:.3f},{c['p'][1]:.3f},{c['p'][2]:.3f},{yaw:.5f},{pitch:.5f},{c['fov_v']:.3f}", '--w', str(img.shape[1]), '--h', str(img.shape[0])]
 print((f"CAU_CUMULUS={ENV['CAU_CUMULUS']} " if 'CAU_CUMULUS' in ENV else '') + ' '.join(eng), flush=True)
