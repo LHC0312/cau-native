@@ -32,8 +32,29 @@ enum FacadeOverlay {
       return (a, u, L, n)
     }
     var cnt = 0
+    var GP = [SIMD3<Float>]()   // 12-02 유리 난간판 (따로 인스턴스: 유리 재질이 섞이면 인스턴스 전체가 유리 마스크)
     for it in items {
       let kind = it["type"] as? String ?? ""
+      if kind == "glassrail" {   // 유리 난간: pts [[x,z],[x,z]], 밑 b [ya, yb], 위 t [ya, yb] — 유리판 + 위 스테인리스 손잡이 (지름 5 cm) + 기둥 (간격 post, 어림)
+        let pt = it["pts"] as! [[Double]], a = SIMD2(Float(pt[0][0]), Float(pt[0][1])), b = SIMD2(Float(pt[1][0]), Float(pt[1][1]))
+        let bb = (it["b"] as! [Double]).map { Float($0) }, tt = (it["t"] as! [Double]).map { Float($0) }
+        func Q(_ q: SIMD2<Float>, _ y: Float) -> SIMD3<Float> { SIMD3(q.x, y, q.y) }
+        GP += [Q(a, bb[0]), Q(b, bb[1]), Q(b, tt[1] - 0.06), Q(a, bb[0]), Q(b, tt[1] - 0.06), Q(a, tt[0] - 0.06)]
+        let g = mat([0.62, 0.63, 0.64], rough: 0.2); mats[g].metal = 1
+        let u = normalize(b - a), v = SIMD2<Float>(-u.y, u.x), r: Float = 0.025
+        func bar(_ p0: SIMD2<Float>, _ p1: SIMD2<Float>, _ y0a: Float, _ y0b: Float, _ y1a: Float, _ y1b: Float, _ w: Float) {
+          let d = normalize(p1 - p0), n = SIMD2<Float>(-d.y, d.x) * w
+          quad(Q(p0 - n, y1a), Q(p1 - n, y1b), Q(p1 + n, y1b), Q(p0 + n, y1a), SIMD3(0, 1, 0), g)
+          quad(Q(p0 - n, y0a), Q(p1 - n, y0b), Q(p1 - n, y1b), Q(p0 - n, y1a), SIMD3(-n.x, 0, -n.y) / w, g)
+          quad(Q(p0 + n, y0a), Q(p1 + n, y0b), Q(p1 + n, y1b), Q(p0 + n, y1a), SIMD3(n.x, 0, n.y) / w, g)
+        }
+        bar(a, b, tt[0] - 2 * r, tt[1] - 2 * r, tt[0], tt[1], r)   // 손잡이
+        let L = length(b - a), post = Float(it["post"] as? Double ?? 1.5), np = max(1, Int((L / post).rounded()))
+        for k in 0...np { let t = Float(k) / Float(np), c = a + (b - a) * t, y0 = bb[0] + (bb[1] - bb[0]) * t, y1 = tt[0] + (tt[1] - tt[0]) * t
+          bar(c - u * 0.02, c + u * 0.02, y0, y0, y1, y1, 0.02) }
+        _ = v
+        cnt += 1; continue
+      }
       let alb = it["albedo"] as? [Double] ?? [0.5, 0.5, 0.5], rough = Float(it["rough"] as? Double ?? 0.8)
       switch kind {
       case "panel":
@@ -221,6 +242,13 @@ enum FacadeOverlay {
     for k in mats.indices { mats[k].flags |= MatFlag.double }
     let geo = B.addGeo(positions: P, normals: N, indices: flat, groups: gr)
     B.objs.append(ObjRec(geo: geo, xforms: [matrix_identity_float4x4], tints: [], mats: mats, name: "facade overlay"))
+    if !GP.isEmpty {
+      var nrm = [SIMD3<Float>](); var k = 0
+      while k + 2 < GP.count { let n = normalize(cross(GP[k + 1] - GP[k], GP[k + 2] - GP[k])); nrm += [n, n, n]; k += 3 }
+      let gg = B.addGeo(positions: GP, normals: nrm, indices: (0..<UInt32(GP.count)).map { $0 }, groups: [(0, GP.count, 0)])
+      var gm = Material(); gm.baseColor = SIMD4(0.85, 0.9, 0.9, 1); gm.rough = 0.02; gm.transmission = 0.88; gm.ior = 1.5; gm.flags = MatFlag.glass | MatFlag.double
+      B.objs.append(ObjRec(geo: gg, xforms: [matrix_identity_float4x4], tints: [], mats: [gm], name: "facade overlay glass"))
+    }
     return cnt
   }
 }
