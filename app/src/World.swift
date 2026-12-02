@@ -29,6 +29,8 @@ final class World {
   var posBuf: MTLBuffer!, attrBuf: MTLBuffer!, idxBuf: MTLBuffer!
   var subBuf: MTLBuffer!, instBuf: MTLBuffer!, matBuf: MTLBuffer!
   var heap: MTLHeap!
+  var memInfo = ""   // GPU MB 가 큰 물체 갈래
+  var gpuBytes = 0
   var blas: [MTLAccelerationStructure] = []
   var tlas: MTLAccelerationStructure!
   var instanceCount = 0
@@ -242,6 +244,30 @@ final class World {
       enc.endEncoding(); cb.commit(); cb.waitUntilCompleted()
       i = j
     }
+    // 12-03: BLAS 압축 (copyAndCompact): 메모리 3.4 -> 1.9 GB 지만 M4 Pro 게임에서 GPU 가 두 배 느려짐 (68 -> 34 fps, 같은 시점 잼) -> 기본 끔, CAU_COMPACT=1 로 켬
+    var compactInfo = ""
+    let estBytes = B.pos.count * 4 + B.attrs.count * 24 + B.idx.count * 4 + heapSize
+    let tight = Double(estBytes) > 0.6 * Double(device.recommendedMaxWorkingSetSize)   // 8 GB Mac 등: 느려도 메모리 안에 드는 게 먼저
+    if ProcessInfo.processInfo.environment["CAU_COMPACT"] == "1" || (tight && ProcessInfo.processInfo.environment["CAU_COMPACT"] != "0") {
+      let szBuf = device.makeBuffer(length: max(8, blas.count * 8), options: .storageModeShared)!
+      do { let cb = queue.makeCommandBuffer()!, enc = cb.makeAccelerationStructureCommandEncoder()!
+        for (k, a) in blas.enumerated() { enc.writeCompactedSize(accelerationStructure: a, buffer: szBuf, offset: k * 8, sizeDataType: .ulong) }
+        enc.endEncoding(); cb.commit(); cb.waitUntilCompleted() }
+      let cs = (0..<blas.count).map { Int(szBuf.contents().load(fromByteOffset: $0 * 8, as: UInt64.self)) }
+      var h2 = 0
+      for c in cs { let sa = device.heapAccelerationStructureSizeAndAlign(size: c); h2 = (h2 + sa.align - 1) / sa.align * sa.align + sa.size }
+      if h2 > 0 && h2 < heapSize * 9 / 10 {
+        let hd2 = MTLHeapDescriptor(); hd2.size = h2 + (1 << 20); hd2.storageMode = .private
+        if let heap2 = device.makeHeap(descriptor: hd2) {
+          let nb = cs.map { heap2.makeAccelerationStructure(size: $0)! }
+          let cb = queue.makeCommandBuffer()!, enc = cb.makeAccelerationStructureCommandEncoder()!
+          for k in 0..<blas.count { enc.copyAndCompact(sourceAccelerationStructure: blas[k], destinationAccelerationStructure: nb[k]) }
+          enc.endEncoding(); cb.commit(); cb.waitUntilCompleted()
+          compactInfo = String(format: ", BLAS 압축 %.0f -> %.0f MB", Double(heapSize) / 1e6, Double(h2) / 1e6)
+          blas = nb; heap = heap2; heapSize = h2
+        }
+      }
+    }
     let rawBuf = raws.withUnsafeBytes { device.makeBuffer(bytes: $0.baseAddress!, length: max($0.count, 64), options: .storageModeShared)! }
     let td = MTLInstanceAccelerationStructureDescriptor()
     td.instanceDescriptorBuffer = rawBuf; td.instanceCount = raws.count; td.instancedAccelerationStructures = blas; td.instanceDescriptorType = .default
@@ -253,8 +279,24 @@ final class World {
     enc.build(accelerationStructure: tlas, descriptor: td, scratchBuffer: sb, scratchBufferOffset: 0)
     enc.endEncoding(); cb.commit(); cb.waitUntilCompleted()
     let mb = Double(B.pos.count * 4 + B.attrs.count * 24 + B.idx.count * 4 + heapSize + ts.accelerationStructureSize) / 1e6
+    gpuBytes = Int(mb * 1e6)
+    _ = compactInfo
+    // 12-03: 무엇이 GPU 메모리를 먹나 (물체 이름 앞 낱말별: 꼭짓점 36 B + 색인 + BLAS). 형상을 나눠 쓰면 처음 물체에 셈
+    do {
+      var vEnd = [Int](repeating: 0, count: B.geos.count)
+      for g in 0..<B.geos.count { vEnd[g] = g + 1 < B.geos.count ? B.geos[g + 1].vertexBase : B.attrs.count }
+      var byCat = [String: Double](), seen = Set<Int>()
+      for o in B.objs where !seen.contains(o.geo) {
+        seen.insert(o.geo); let G = B.geos[o.geo]
+        var bytes = Double((vEnd[o.geo] - G.vertexBase) * 36 + G.groups.reduce(0) { $0 + $1.count } * 4)
+        if usedGeo[o.geo] >= 0 { bytes += Double(sizes[usedGeo[o.geo]].accelerationStructureSize) }
+        let cat = String(o.name.split(whereSeparator: { $0 == " " || $0 == "|" }).first ?? "?")
+        byCat[cat, default: 0] += bytes
+      }
+      memInfo = byCat.sorted { $0.value > $1.value }.prefix(14).map { String(format: "%@ %.0f", $0.key, $0.value / 1e6) }.joined(separator: ", ")
+    }
     var instTris = 0; for o in B.objs { let t = B.geos[o.geo].groups.reduce(0) { $0 + $1.count / 3 }; instTris += t * o.xforms.count }
-    stats = String(format: "형상 %d, 물체 %d, 인스턴스 %d, 꼭짓점 %d, 삼각형 %d (펼치면 %ld), 재질 %d, GPU %.0f MB", B.geos.count, B.objs.count, raws.count, B.attrs.count, tris, instTris, mats.count, mb) + proxyInfo
+    stats = String(format: "형상 %d, 물체 %d, 인스턴스 %d, 꼭짓점 %d, 삼각형 %d (펼치면 %ld), 재질 %d, GPU %.0f MB", B.geos.count, B.objs.count, raws.count, B.attrs.count, tris, instTris, mats.count, mb) + proxyInfo + compactInfo
   }
 
   // 웹 재질 값 → 경로 추적 재질. 웹의 꼭짓점 값 (mcol, mrm) 이 있으면 그것이 이김.

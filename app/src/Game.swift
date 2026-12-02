@@ -23,10 +23,13 @@ final class GameView: NSView {
   var fpsAcc = 0.0, fpsN = 0, fpsShow = 0.0
   var probeIn: MTLBuffer!, probeDir: MTLBuffer!, probeOut: MTLBuffer!
   var lastProbe: [Float] = [-1, -1, -1, -1, -1]
+  var probeOK = false   // 12-03: 발밑 질의가 한 번이라도 성공했나 (그 전엔 중력 없음)
   var inflight = DispatchSemaphore(value: 2)
   var lastMove = CACurrentMediaTime()
   var autoShot = 0, autoPath = "", ticks = 0, autoMove = false, rendered = 0, gpuTimes = [Double](), t0Test = CACurrentMediaTime()
   var frameTimes = [Double]()
+  var gpuErrors = 0, lastAdaptT = CACurrentMediaTime(), lastAdaptN = 0
+  var autoScale = true, maxScale: Float = 0.6   // 1~4 키로 배율을 정하면 자동 끔
 
   init(frame: NSRect, renderer: Renderer, cam: Camera) {
     r = renderer; self.cam = cam
@@ -71,6 +74,13 @@ final class GameView: NSView {
     if moved { stillFrames = 0; r.accumN = 0; lastMove = now } else { stillFrames += 1 }
     // 0.3 s 넘게 멈추면 누적 (경로 추적 기준 화질로 수렴)
     let accumulate = (now - lastMove) > 0.35 && stillFrames > 8
+    // 12-03 자동 해상도: 움직이는 동안 1.5 초마다 실제 그린 fps 를 재서 55 넘으면 렌더 배율 올림 (자글거림 줄임), 30 밑이면 내림. 상한 = maxScale (M3 이상 0.6, M1/M2 0.35)
+    if accumulate || rendered < 150 || now - lastAdaptT > 3 { lastAdaptT = now; lastAdaptN = rendered }   // 시작 예열 (빛 캐시 / 노이즈 제거 첫 프레임) 은 뺌
+    else if now - lastAdaptT > 1.5 {
+      let fps = Double(rendered - lastAdaptN) / (now - lastAdaptT); lastAdaptT = now; lastAdaptN = rendered
+      if autoScale && fps < 30 && renderScale > 0.16 { renderScale = max(0.15, renderScale * 0.85); log(String(format: "느림 %.0f fps -> 렌더 배율 %.2f", fps, renderScale)) }
+      else if autoScale && fps > 55 && renderScale < maxScale - 0.005 { renderScale = min(maxScale, renderScale * 1.08); log(String(format: "여유 %.0f fps -> 렌더 배율 %.2f", fps, renderScale)) }
+    }
     if !accumulate && r.accumN > 0 { r.accumN = 0 }
     guard inflight.wait(timeout: .now()) == .success else { return }
     guard let drawable = layerM.nextDrawable(), let cb = r.queue.makeCommandBuffer() else { inflight.signal(); return }
@@ -95,9 +105,15 @@ final class GameView: NSView {
     cb.addCompletedHandler { [weak self] c in
       guard let self else { return }
       let gpu = c.gpuEndTime - c.gpuStartTime
+      if c.status == .error {   // 12-03: GPU 오류 (메모리 / 너무 긴 프레임으로 macOS 가 끊음) -> 알리고 해상도 낮춤 (M2 흰 화면 보고)
+        let msg = c.error.map { "\($0)" } ?? "?"
+        DispatchQueue.main.async { self.gpuErrors += 1; if self.gpuErrors <= 3 || self.gpuErrors % 60 == 0 { log("GPU 오류 \(self.gpuErrors): \(msg)") }
+          if self.gpuErrors % 3 == 0 && self.renderScale > 0.16 { self.renderScale = max(0.15, self.renderScale * 0.7); self.r.realtimeBounces = 1; log(String(format: "렌더 배율 낮춤 -> %.2f", self.renderScale)) } }
+        self.inflight.signal(); return
+      }
       let p = self.probeOut.contents().assumingMemoryBound(to: Float.self); let v = (0..<5).map { p[$0] }
       let ev = self.r.meteredEV()
-      DispatchQueue.main.async { self.rendered += 1; if self.rendered == 60 { self.t0Test = CACurrentMediaTime() }; if self.ticks > 30 { self.gpuTimes.append(gpu) }; self.lastProbe = v; if self.r.autoExposure && self.r.accumN == 0 { let d = ev - self.r.sky.ev100; if abs(d) > 0.02 { self.r.sky.ev100 += d * 0.08 } }; self.fpsAcc += gpu; self.fpsN += 1; if self.fpsN >= 20 { self.fpsShow = self.fpsAcc / Double(self.fpsN); self.fpsAcc = 0; self.fpsN = 0 } }
+      DispatchQueue.main.async { self.rendered += 1; if self.rendered == 60 { self.t0Test = CACurrentMediaTime() }; if self.ticks > 30 { self.gpuTimes.append(gpu) }; self.lastProbe = v; self.probeOK = true; if self.r.autoExposure && self.r.accumN == 0 { let d = ev - self.r.sky.ev100; if abs(d) > 0.02 { self.r.sky.ev100 += d * 0.08 } }; self.fpsAcc += gpu; self.fpsN += 1; if self.fpsN >= 20 { self.fpsShow = self.fpsAcc / Double(self.fpsN); self.fpsAcc = 0; self.fpsN = 0 } }
       self.inflight.signal(); _ = t0
     }
     cb.commit()
@@ -141,15 +157,23 @@ final class GameView: NSView {
       }
       cam.pos += step; moved = true
     }
-    if walk {
+    if walk && probeOK {   // 12-03 '몸이 계속 떨어짐': 질의 결과가 없을 때 (첫 프레임 / GPU 실패) 중력만 쌓이거나, 느린 프레임에 한 번에 땅을 뚫고 지나가 땅 밑에서 영영 떨어졌음
       let ground = lastProbe[0]
       let eyeH: Float = 1.65
+      var target: Float? = nil
       if ground > 0 {
-        let target = cam.pos.y - ground + eyeH
-        if cam.pos.y < target + 0.02 && velY <= 0 { cam.pos.y += min(target - cam.pos.y, 0.5) * min(1, dt * 18); velY = 0; if keys.contains(49) { velY = 4.2 } }
+        let t = cam.pos.y - ground + eyeH; target = t
+        if cam.pos.y < t + 0.02 && velY <= 0 { cam.pos.y += min(t - cam.pos.y, 0.5) * min(1, dt * 18); velY = 0; if keys.contains(49) { velY = 4.2 } }
         else { velY -= 9.81 * dt }
       } else { velY -= 9.81 * dt }
-      if velY != 0 { cam.pos.y += velY * dt; moved = true }
+      velY = max(velY, -12)   // 끝 속도 제한
+      if velY != 0 {
+        var dy = velY * dt
+        if let t = target, velY < 0, cam.pos.y + dy < t { dy = t - cam.pos.y; velY = 0 }   // 이번 프레임에 땅을 지나치면 땅에 내려놓음
+        cam.pos.y += dy; moved = true
+      }
+      // 안전망: 땅 (1 m 높이장) 보다 2 m 넘게 내려가면 땅 위로 되돌림 (타일 / 다리 아래로 빠진 경우)
+      if let G = Campus.ground { let h = Campus.height(G, cam.pos.x, cam.pos.z); if cam.pos.y < h - 2 { cam.pos.y = h + eyeH + 0.3; velY = 0; log("땅 밑으로 빠짐 -> 땅 위로 되돌림") } }
     }
     return moved
   }
@@ -169,7 +193,7 @@ final class GameView: NSView {
     case "k": r.sky.cloudCover = r.sky.cloudCover >= 0.95 ? 0 : min(1, r.sky.cloudCover + 0.15); r.accumN = 0
     case ",": r.sky.visibilityKm = max(2, r.sky.visibilityKm / 1.25); r.accumN = 0
     case ".": r.sky.visibilityKm = min(200, r.sky.visibilityKm * 1.25); r.accumN = 0
-    case "1": renderScale = 0.333; case "2": renderScale = 0.5; case "3": renderScale = 0.75; case "4": renderScale = 1.0
+    case "1": renderScale = 0.333; autoScale = false; case "2": renderScale = 0.5; autoScale = false; case "3": renderScale = 0.75; autoScale = false; case "4": renderScale = 1.0; autoScale = false
     case "9": displayScale = displayScale < 0.999 ? 1.0 : 0.67
     case "b": r.maxBounces = r.maxBounces >= 6 ? 1 : r.maxBounces + 1; r.accumN = 0
     case "p": print(String(format: "pose %.3f,%.3f,%.3f,%.4f,%.4f,%.2f", cam.pos.x, cam.pos.y, cam.pos.z, cam.yaw, cam.pitch, cam.fovY * 180 / .pi))

@@ -11,6 +11,7 @@ import CoreGraphics
 // 12-02: 자료 뿌리 = 실행 파일 자리에서 찾음 (<뿌리>/native/bin/cau). 내려받은 묶음도 그대로 돎. CAU_CG_ROOT 로 덮어쓸 수 있음
 let CG_ROOT: String = {
   if let e = ProcessInfo.processInfo.environment["CAU_CG_ROOT"] { return e }
+  if let rp = Bundle.main.resourcePath, FileManager.default.fileExists(atPath: rp + "/CG/native/app/shaders") { return rp + "/CG" }   // 12-03: CAU.app (Contents/Resources/CG)
   let exe = URL(fileURLWithPath: CommandLine.arguments[0]).resolvingSymlinksInPath()
   let r = exe.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
   if FileManager.default.fileExists(atPath: r.path + "/native/app/shaders") { return r.path }

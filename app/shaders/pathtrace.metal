@@ -98,6 +98,7 @@ inline Surf surface(const thread Scene &S, const thread Hit &h, float3 ro, float
   s.uv = a0.uv * w0 + a1.uv * bc.x + a2.uv * bc.y;
   Material m = S.mats[inst.matBase + sm.matSlot];
   if (m.flags & F_TERRAIN) {   // 바닥 분류 지도 (0.25 m, lite seg.png). 표본마다 ±0.2 m 흔들어 경계를 섞음
+    if (jit.x < 0) { uint hh = pcg(uint(int(floor(s.p.x / 0.03f)) * 73856093) ^ uint(int(floor(s.p.z / 0.03f)) * 19349663)); jit = float2(float(hh & 1023u), float((hh >> 10) & 1023u)) / 1023.0f; }   // 12-03 실시간: 표본마다 새 난수면 경계가 프레임마다 끓음 -> 3 cm 세계 칸 해시 (땅에 붙은 고른 섞임)
     float2 q = (s.p.xz + (jit - 0.5f) * 0.4f - float2(-560.0f, -230.0f)) / 0.25f;
     uint cls = 0; if (q.x >= 0 && q.y >= 0 && q.x < float(S.classMap.get_width()) && q.y < float(S.classMap.get_height())) cls = S.classMap.read(uint2(q)).r;
     m = S.classMats[min(cls, 7u)];
@@ -588,7 +589,8 @@ kernel void pathTrace(uint2 gid [[thread_position_in_grid]],
       break;
     }
     coneW += spread * h.distance;
-    Surf s = surface(S, h, ro, rd, ((U.flags >> 8) & 1u) && b >= 1 && (U.flags & 4u) ? -1.0f : coneW, float2(rng.next(), rng.next()));
+    float2 sj = float2(rng.next(), rng.next()); if (!accumMode && !((U.flags >> 8) & 16u)) sj = float2(-1);   // 실시간 = 세계 해시 (CAU_PERF 16 = 옛 방식)
+    Surf s = surface(S, h, ro, rd, ((U.flags >> 8) & 1u) && b >= 1 && (U.flags & 4u) ? -1.0f : coneW, sj);
     s.rough = max(s.rough, pathRough); s.coatR = max(s.coatR, pathRough);
     { uint dbg = (U.flags >> 4) & 15u;   // 측정용 (CAU_DBG)
       if (dbg == 1u) {   // 갈래 가림판 (CAU_LIN 로 읽음): R 창/유리 8, 수평 2, 수직 0.5 / G 잎 8 / B 해 받음 8 / 하늘 = (0, 2, 0)

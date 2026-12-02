@@ -232,11 +232,12 @@ final class Renderer {
   func meteredEV() -> Float {
     let p = meterBuf.contents().assumingMemoryBound(to: SIMD2<Float>.self); var s = SIMD2<Float>(0, 0)
     for i in 0..<meterGroups { s += p[i] }
-    guard s.y > 0 else { return sky.ev100 }
+    guard s.y > 0, s.x.isFinite else { return sky.ev100 }
     let avgPre = pow(2, s.x / s.y), lum = avgPre / U.sunIllum.w   // cd/m2
+    if !(avgPre > 2e-5) || !lum.isFinite { return sky.ev100 }   // 12-03: 검은 / 실패 프레임 (GPU 오류, 아직 안 그림) 을 재면 노출이 끝까지 올라 이후 화면이 하얗게 됨 (M2 흰 화면 보고)
     // 장면 밝기별 키 (Krawczyk, Mantiuk, Myszkowski, Seidel 2005): 어두운 장면은 회색보다 어둡게 둠. 낮 (2000 cd/m2) 대비 비율만 써서 낮 보정은 그대로
     func key(_ L: Float) -> Float { 1.03 - 2 / (2 + log10(L + 1)) }
-    return log2(max(lum, 1e-4) * 100 / 12.5) - exposureComp + log2(key(2000) / max(key(lum), 0.02))
+    return min(17, max(1, log2(max(lum, 1e-4) * 100 / 12.5) - exposureComp + log2(key(2000) / max(key(lum), 0.02))))   // 낮 해 아래 ~15, 밤 가로등 ~5
   }
   // HDR (렌더 또는 출력 해상도) → 표시 텍스처
   func encodePresent(_ cb: MTLCommandBuffer, src: MTLTexture, dst: MTLTexture) {
@@ -252,4 +253,9 @@ final class Renderer {
   var displaySource: MTLTexture { (denoiser != nil && accumN == 0) ? output : color }
 }
 
-func log(_ s: String) { FileHandle.standardError.write((s + "\n").data(using: .utf8)!) }
+// 12-03: 로그는 터미널 (stderr) + ~/Library/Logs/CAU-native.log (Finder 로 연 앱도 무슨 일이 났는지 남게, 켤 때마다 새로)
+let logFile: FileHandle? = {
+  let dir = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs"); try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+  let u = dir.appendingPathComponent("CAU-native.log"); FileManager.default.createFile(atPath: u.path, contents: nil); return try? FileHandle(forWritingTo: u)
+}()
+func log(_ s: String) { let d = (s + "\n").data(using: .utf8)!; FileHandle.standardError.write(d); logFile?.write(d) }

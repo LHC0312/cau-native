@@ -12,12 +12,15 @@ import simd
 checkLayouts()
 let args = CommandLine.arguments
 func arg(_ k: String) -> String? { if let i = args.firstIndex(of: "--" + k), i + 1 < args.count { return args[i + 1] }; return nil }
-let mode = args.count > 1 && !args[1].hasPrefix("--") ? args[1] : "play"
+let mode = args.count > 1 && !args[1].hasPrefix("-") ? args[1] : "play"   // Finder 로 열면 -psn_... 이 올 수 있음 -> play
 let root = URL(fileURLWithPath: arg("root") ?? (ProcessInfo.processInfo.environment["CAU_ROOT"] ?? CG_ROOT + "/native"))
 let device = MTLCreateSystemDefaultDevice()!
 guard device.supportsRaytracing else { log("광선 추적을 지원하지 않는 GPU"); exit(1) }
 let queue = device.makeCommandQueue()!
-log("GPU: \(device.name)")
+let hwRT = device.supportsFamily(.apple9) && ProcessInfo.processInfo.environment["CAU_NOHWRT"] != "1"   // 12-03: 하드웨어 광선 추적 = M3 (Apple9) 이상. M1 / M2 는 소프트웨어 (몇 배 느림)
+log(String(format: "GPU: %@, 하드웨어 광선 추적 %@, GPU 메모리 한도 %.1f GB, 기기 메모리 %.0f GB", device.name, hwRT ? "있음" : "없음 (M1/M2: 낮은 품질로 시작)", Double(device.recommendedMaxWorkingSetSize) / 1e9, Double(ProcessInfo.processInfo.physicalMemory) / 1e9))
+TreeGen.density = Float(arg("treedensity") ?? (device.recommendedMaxWorkingSetSize < 12_000_000_000 ? "0.5" : "1"))!   // 12-03: 8 GB / 16 GB Mac (GPU 한도 < 12 GB) 은 잎 절반 (잎 넓이 같음)
+if TreeGen.density < 1 { log(String(format: "잎 밀도 %.2f (GPU 메모리 한도가 작은 기기)", TreeGen.density)) }
 let texLib = TextureLib(device: device, root: root, table: root.appendingPathComponent("data/materials.json"))
 let worldDir = arg("world")
 var classMapTex: MTLTexture? = nil
@@ -70,13 +73,16 @@ let world = try World(device: device, dir: root.appendingPathComponent(worldDir 
   if worldDir == nil && (arg("shrubs") ?? "1") != "0" { if (arg("beds") ?? "1") != "0" { _ = ShrubBeds.add(B, tex: texLib) }; try Shrubs.add(B, path: root.appendingPathComponent("data/trees.json"), skipOffcampus: false); log("사진 생울타리 잎 \(Hedges.add(B, root: root, tex: texLib))");   /* 11-22: 화단 덮개를 먼저 (Shrubs 가 덮은 칸을 봄) */ let (nr, nt) = PondEdge.add(B, tex: texLib); log("연못 물가 막돌 \(nr), 풀 포기 \(nt), 데크 널 \(PondEdge.addDeck(B, tex: texLib)), 바닥 삼각형 \(PondEdge.addBottom(B))"); log("연못 정원 데크 널 \(PondGarden.addDecks(B, tex: texLib)), 판석 삼각형 \(PondGarden.addPaths(B, tex: texLib)), 의자 / 휴지통 \(PondGarden.addProps(B, tex: texLib)), 널길 / 안내판 \(PondGarden.addWalksSigns(B, tex: texLib)), 장소 바위 \(PondGarden.addRocks(B, tex: texLib))") }   // data/hedges_extra.json
   if (arg("trees") ?? "1") != "0" { try Forest.add(B, origin: worldDir == nil ? .zero : W.origin, path: root.appendingPathComponent(arg("treesfile") ?? "data/trees.json"), limit: Int(arg("treelimit") ?? "1000000")!) }
 }
-log("세계: " + world.stats)
+log("세계: " + world.stats); log("GPU MB 갈래: " + world.memInfo)
+if Double(world.gpuBytes) > 0.75 * Double(device.recommendedMaxWorkingSetSize) { log(String(format: "경고: 세계 GPU %.1f GB 가 이 기기 GPU 메모리 한도 %.1f GB 의 75 %% 를 넘음 (렌더 실패 / 흰 화면 위험)", Double(world.gpuBytes) / 1e9, Double(device.recommendedMaxWorkingSetSize) / 1e9)) }
 let R = try Renderer(device: device, queue: queue, world: world, shaderDir: root.appendingPathComponent("app/shaders"))
 R.texLib = texLib
 if !Lamps.gpu.isEmpty { R.lampBuf = Lamps.gpu.withUnsafeBytes { device.makeBuffer(bytes: $0.baseAddress!, length: $0.count, options: .storageModeShared) }; R.lampCount = Lamps.gpu.count }
 if let n = arg("night") { R.forceNight = Int(n)! }
 if arg("season") == "autumn" { R.season = 1 }
-if let s = arg("sat") { R.post.sat = Float(s)! }   // 룩 채도 (시험용)
+if let s = arg("sat") { R.post.sat = Float(s)! }
+if let g = arg("grain") { R.post.grain = Float(g)! }
+if let b = arg("rtb") { R.realtimeBounces = Float(b)! }   // 실시간 튐 수 (시험용)   // 필름 낟알 세기 (시험용)   // 룩 채도 (시험용)
 R.sky.cloudCover = 0.12
 R.tintMap = tintTex
 // 바닥 분류별 재질 (평균 선형 알베도는 어림 — 사진 짝으로 다시 잼). 0 없음 1 차도 2 보도 3 건널목 4 주차 5 잔디 6 나무 밑 7 건물 밑
@@ -143,6 +149,38 @@ if mode == "bench" {
     ts.sort()
     log(String(format: "배율 %.2f (%dx%d) 튐 %d 노이즈제거 %@ 캐시 %@: GPU 가운데 %.1f ms (p90 %.1f)", scale, R.renderSize.x, R.renderSize.y, b, dn ? "켬" : "끔", ch ? "켬" : "끔", ts[ts.count / 2] * 1000, ts[ts.count * 9 / 10] * 1000))
   }
+  exit(0)
+}
+if mode == "rtcap" {
+  // 12-03 실시간 화질 시험 (창 없이 게임과 같은 길): 화면 --w x --h, 경로 추적 = 화면 x --scale (게임 0.4), 노이즈 제거 출력 = 화면 x --display (0.67).
+  //  --frames N 장을 60 fps 간격으로 그리며 카메라를 --yawrate 도/초 로 돌림. --save 0 이 아니면 마지막 --save 장을 --outdir/f###.png 로 (자글거림 = 프레임 사이 흔들림, tools/rt_flicker.py)
+  let w = Int(arg("w") ?? "3200")!, h = Int(arg("h") ?? "1800")!, sc = Float(arg("scale") ?? "0.4")!, ds = Float(arg("display") ?? "0.67")!
+  let n = Int(arg("frames") ?? "96")!, ns = Int(arg("save") ?? "16")!, yr = Float(arg("yawrate") ?? "0")! * .pi / 180
+  let outdir = arg("outdir") ?? root.appendingPathComponent("shots/rtcap").path
+  try? FileManager.default.createDirectory(atPath: outdir, withIntermediateDirectories: true)
+  var cam = initialCamera()
+  if let f0 = arg("frame0") { R.frame = UInt32(f0)! }   // 난수 씨앗 (32 의 배수면 지터 순서는 같음): 두 번 돌려 같은 프레임끼리 빼면 순수 잡음
+  let out = SIMD2(Int(Float(w) * ds), Int(Float(h) * ds)), rs = SIMD2(Int(Float(w) * sc), Int(Float(h) * sc))
+  R.resize(render: rs, output: out)
+  let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: out.x, height: out.y, mipmapped: false); d.usage = [.shaderWrite, .shaderRead]; d.storageMode = .private
+  let ldr = device.makeTexture(descriptor: d)!
+  if arg("ev") == nil {   // 게임처럼 측광 (정지 누적으로 몇 장)
+    for _ in 0..<2 { for _ in 0..<4 { let cb = queue.makeCommandBuffer()!; R.encodeFrame(cb, cam: cam, accumulate: true); cb.commit() }
+      let cb = queue.makeCommandBuffer()!; R.encodeMeter(cb); cb.commit(); cb.waitUntilCompleted(); R.sky.ev100 = R.meteredEV(); R.accumN = 0 }
+    R.resetHistory = true
+  }
+  var gt = [Double]()
+  for i in 0..<n {
+    cam.yaw += yr / 60
+    let cb = queue.makeCommandBuffer()!
+    R.encodeFrame(cb, cam: cam, accumulate: false)
+    R.encodePresent(cb, src: R.displaySource, dst: ldr)
+    cb.commit(); cb.waitUntilCompleted()
+    if i >= 8 { gt.append(cb.gpuEndTime - cb.gpuStartTime) }
+    if ns > 0 && i >= n - ns { savePNG(ldr, outdir + String(format: "/f%03d.png", i)) }
+  }
+  gt.sort()
+  log(String(format: "실시간 %dx%d -> 출력 %dx%d, GPU 가운데 %.2f ms (p90 %.2f), %d 장, 회전 %.1f 도/초", rs.x, rs.y, out.x, out.y, gt[gt.count / 2] * 1000, gt[gt.count * 9 / 10] * 1000, n, yr * 180 / .pi))
   exit(0)
 }
 if mode == "survey" {
@@ -216,7 +254,9 @@ let app = NSApplication.shared
 app.setActivationPolicy(.regular)
 let delegate = AppDelegate(make: {
   let v = GameView(frame: NSRect(x: 0, y: 0, width: 1600, height: 900), renderer: R, cam: initialCamera())
-  if let s = arg("scale") { v.renderScale = Float(s)! }
+  R.post.grain = Float(arg("grain") ?? "0")!   // 12-03: 게임은 낟알 끔 (매 프레임 바뀌는 잡음이 자글거림으로 보임). 사진 (shot) 은 그대로
+  if !hwRT { v.renderScale = 0.25; v.displayScale = 0.5; v.maxScale = 0.35; R.realtimeBounces = 1 }   // M1 / M2: 소프트웨어 광선 추적
+  if let s = arg("scale") { v.renderScale = Float(s)!; v.autoScale = false }
   v.autoMove = arg("automove") == "1"
   if let d = arg("display") { v.displayScale = Float(d)! }
   if let n = arg("autoshot") { v.autoShot = Int(n)!; v.autoPath = arg("out") ?? root.appendingPathComponent("shots/play_auto.png").path }

@@ -9,9 +9,11 @@ struct SplitMix { var s: UInt64; mutating func next() -> UInt64 { s &+= 0x9E3779
   mutating func f() -> Float { Float(next() >> 40) / Float(1 << 24) }
   mutating func r(_ a: Float, _ b: Float) -> Float { a + (b - a) * f() } }
 
+func p_kind(_ k: TreeKind) -> String { "\(k)" }
 enum TreeKind { case broad, pine, conic, maple, bansong, gpine }   // 11-20: maple = 단풍 (낮게 갈라진 여러 줄기, 넓고 납작한 층 수관), bansong = 반송 (밑에서 여러 줄기, 우산 꼴 빽빽한 솔잎 돔), gpine = 다듬은 정원 소나무 (휜 줄기 + 납작한 솔잎 구름 판)   // conic = 원뿔꼴 침엽수 (메타세쿼이아 쪽, 곧은 줄기 + 짧은 수평 가지 + 깃털 잎)
 
 final class TreeGen {
+  static var density: Float = 1   // 12-03: 잎 / 솔잎 밀도 (GPU 메모리 작은 기기 = 0.5, 잎 하나를 키워 잎 넓이는 그대로). main 이 정함
   var P = [SIMD3<Float>](), N = [SIMD3<Float>](), C = [UInt32](), I = [UInt32]()
   var barkEnd = 0   // 색인 수 (앞 = 껍질, 뒤 = 잎)
   var leaves = 0
@@ -67,7 +69,9 @@ final class TreeGen {
   }
 
   // 넓은잎 잎 하나: 잎자루 끝 p, 잎 축 a, 길이 L, 폭 W. 5 꼭짓점 4 삼각형 (가운데 잎맥 접힘)
-  func leaf(_ p: SIMD3<Float>, axis a0: SIMD3<Float>, L: Float, W: Float, col: SIMD3<Float>) {
+  func leaf(_ p: SIMD3<Float>, axis a0: SIMD3<Float>, L L0: Float, W W0: Float, col: SIMD3<Float>) {
+    let dn = TreeGen.density; if dn < 1 && rng.f() > dn { return }
+    let ks: Float = dn < 1 ? 1 / dn.squareRoot() : 1, L = L0 * ks, W = W0 * ks
     // 잎 면 법선: 위쪽 기울기 (planophile 평균 약 27°) + 무작위
     let tilt = rng.r(0, 0.95)   // rad, 0 = 수평
     var a = a0; a.y = a.y * 0.35; a = normalize(a + SIMD3(rng.r(-0.3, 0.3), 0, rng.r(-0.3, 0.3)))
@@ -87,7 +91,8 @@ final class TreeGen {
 
   // 솔잎 뭉치 (반송 / 정원 소나무 판, 11-20): 바늘 하나하나는 멀리서 화소보다 가늘어 빈 가지로 보였음 ->
   //  바늘 여러 개가 겹친 띠 (폭 w, 길이 len) 를 부채꼴로 n 장. 정규화 키 10 m 원형 기준 값, 세우면 0.3~0.6 배 (어림)
-  func tuft(_ p: SIMD3<Float>, _ d: SIMD3<Float>, count: Int, len: Float, w: Float, col: SIMD3<Float>) {
+  func tuft(_ p: SIMD3<Float>, _ d: SIMD3<Float>, count c0: Int, len: Float, w w0: Float, col: SIMD3<Float>) {
+    let count = TreeGen.density < 1 ? max(1, Int(Float(c0) * TreeGen.density)) : c0, w = w0 / min(1, TreeGen.density)
     let (t, b) = frame(d)
     for _ in 0..<count {
       let a = rng.r(0, 2 * .pi), spread = rng.r(0.2, 0.9)
@@ -108,13 +113,14 @@ final class TreeGen {
   }
 
   // 솔잎 다발: 가지 끝 p 에서 방향 d 로 바늘 n 개 (얇은 삼각형)
-  func needles(_ p: SIMD3<Float>, _ d: SIMD3<Float>, count: Int, len: Float, col: SIMD3<Float>) {
+  func needles(_ p: SIMD3<Float>, _ d: SIMD3<Float>, count c0: Int, len: Float, col: SIMD3<Float>) {
+    let count = TreeGen.density < 1 ? max(1, Int(Float(c0) * TreeGen.density)) : c0, wk: Float = 1 / min(1, TreeGen.density)
     let (t, b) = frame(d)
     for _ in 0..<count {
       let a = rng.r(0, 2 * .pi), spread = rng.r(0.3, 1.2)
       let dir = normalize(d + (t * cos(a) + b * sin(a)) * spread + SIMD3(0, 0.25, 0))
       let base = UInt32(P.count), off = p + d * rng.r(-0.12, 0.02)
-      let side = normalize(cross(dir, t * sin(a) - b * cos(a))) * 0.0013
+      let side = normalize(cross(dir, t * sin(a) - b * cos(a))) * 0.0013 * wk
       let nn = normalize(cross(dir, side))
       let cc = packColor(col * rng.r(0.8, 1.15))
       P += [off - side, off + side, off + dir * len * rng.r(0.8, 1.1)]; N += [nn, nn, nn]; C += [cc, cc, cc]
@@ -557,6 +563,7 @@ enum Forest {
       let g = gens[i]!
       protos[i].geo = B.addGeo(positions: g.P, normals: g.N, colors: g.C, indices: g.I, groups: [(0, g.barkEnd, 0), (g.barkEnd, g.I.count - g.barkEnd, 1)])
       tris += g.I.count / 3; leaves += g.leaves
+      if ProcessInfo.processInfo.environment["CAU_TREESTAT"] == "1" { log("나무 원형 \(i) \(p_kind(protos[i].kind)): 껍질 \(g.barkEnd / 3), 잎 삼각형 \((g.I.count - g.barkEnd) / 3), 꼭짓점 \(g.P.count)") }
     }
     var bark = Material(); bark.baseColor = SIMD4(1, 1, 1, 1); bark.rough = 0.85; bark.flags = MatFlag.vcol
     var leaf = Material(); leaf.baseColor = SIMD4(1, 1, 1, 1); leaf.rough = 0.45; leaf.flags = MatFlag.vcol | MatFlag.leaf | MatFlag.double
