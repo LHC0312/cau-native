@@ -29,27 +29,27 @@
    "chroma": 0.25
   },
   "concrete": {
-   "dir": "/Users/haechan/Downloads/CG/recon/materials/facade_panel__Concrete034/2k",
+   "dir": "../recon/materials/facade_panel__Concrete034/2k",
    "tile": 3.0,
    "normal": 0.3
   },
   "concrete_slab": {
-   "dir": "/Users/haechan/Downloads/CG/recon/materials/facade_panel__concrete_slab_wall/2k",
+   "dir": "../recon/materials/facade_panel__concrete_slab_wall/2k",
    "tile": 3.0,
    "normal": 0.8
   },
   "brick": {
-   "dir": "/Users/haechan/Downloads/CG/recon/materials/planter_brick__red_brick/2k",
+   "dir": "../recon/materials/planter_brick__red_brick/2k",
    "tile": 1.6,
    "normal": 1.0
   },
   "track": {
-   "dir": "/Users/haechan/Downloads/CG/recon/materials/terrace_red_track__rubberized_track/2k",
+   "dir": "../recon/materials/terrace_red_track__rubberized_track/2k",
    "tile": 2.0,
    "normal": 0.8
   },
   "metal": {
-   "dir": "/Users/haechan/Downloads/CG/recon/materials/window_frame_metal__Metal032/2k",
+   "dir": "../recon/materials/window_frame_metal__Metal032/2k",
    "tile": 1.0,
    "normal": 0.5
   },

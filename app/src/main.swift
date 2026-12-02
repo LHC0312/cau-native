@@ -13,7 +13,7 @@ checkLayouts()
 let args = CommandLine.arguments
 func arg(_ k: String) -> String? { if let i = args.firstIndex(of: "--" + k), i + 1 < args.count { return args[i + 1] }; return nil }
 let mode = args.count > 1 && !args[1].hasPrefix("--") ? args[1] : "play"
-let root = URL(fileURLWithPath: arg("root") ?? (ProcessInfo.processInfo.environment["CAU_ROOT"] ?? "/Users/haechan/Downloads/CG/native"))
+let root = URL(fileURLWithPath: arg("root") ?? (ProcessInfo.processInfo.environment["CAU_ROOT"] ?? CG_ROOT + "/native"))
 let device = MTLCreateSystemDefaultDevice()!
 guard device.supportsRaytracing else { log("광선 추적을 지원하지 않는 GPU"); exit(1) }
 let queue = device.makeCommandQueue()!
