@@ -1,0 +1,125 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>중앙대 실사 캠퍼스</title>
+<meta name="description" content="중앙대학교 서울캠퍼스를 실사처럼 걸어 다니는 macOS 게임. Swift + Metal 자체 경로 추적 엔진.">
+<meta property="og:title" content="중앙대 실사 캠퍼스">
+<meta property="og:description" content="중앙대학교 서울캠퍼스를 실사처럼 걸어 다니는 macOS 게임">
+<meta property="og:image" content="img/pano11739_hero.jpg">
+<style>
+:root {
+  --bg: #f6f5f2; --fg: #16181b; --muted: #5d636b; --line: #dcd9d2; --card: #ffffff;
+  --accent: #1f4fd6; --accent-fg: #ffffff; --code: #ecebe6;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) { --bg: #101215; --fg: #ecedef; --muted: #9aa1aa; --line: #262a30; --card: #171a1e; --accent: #6f95ff; --accent-fg: #0b0d10; --code: #1d2126; }
+}
+:root[data-theme="dark"] { --bg: #101215; --fg: #ecedef; --muted: #9aa1aa; --line: #262a30; --card: #171a1e; --accent: #6f95ff; --accent-fg: #0b0d10; --code: #1d2126; }
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--fg); font: 16px/1.65 -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", "Pretendard", "Noto Sans KR", sans-serif; }
+a { color: var(--accent); }
+.hero { position: relative; min-height: 78vh; display: flex; align-items: flex-end; background: #222 url(img/pano11739_hero.jpg) center / cover no-repeat; }
+.hero::after { content: ""; position: absolute; inset: 0; background: linear-gradient(180deg, rgba(0,0,0,0) 35%, rgba(0,0,0,.72) 100%); }
+.hero .in { position: relative; z-index: 1; width: 100%; max-width: 1080px; margin: 0 auto; padding: 0 24px 56px; color: #fff; }
+.hero h1 { font-size: clamp(34px, 6vw, 60px); line-height: 1.1; margin: 0 0 12px; letter-spacing: -0.02em; }
+.hero p { margin: 0 0 28px; font-size: clamp(16px, 2.2vw, 20px); max-width: 640px; color: rgba(255,255,255,.9); }
+.btn { display: inline-flex; align-items: center; gap: 10px; padding: 14px 22px; border-radius: 10px; background: var(--accent); color: var(--accent-fg); text-decoration: none; font-weight: 650; font-size: 17px; }
+.hero .btn { background: #fff; color: #111; }
+.meta { display: inline-block; margin-left: 14px; font-size: 14px; color: rgba(255,255,255,.82); vertical-align: middle; }
+main { max-width: 1080px; margin: 0 auto; padding: 0 24px 64px; }
+section { padding: 48px 0 8px; border-bottom: 1px solid var(--line); }
+section:last-child { border-bottom: 0; }
+h2 { font-size: 24px; margin: 0 0 16px; letter-spacing: -0.01em; }
+.grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 14px; }
+figure { margin: 0; }
+figure img { width: 100%; display: block; border-radius: 8px; border: 1px solid var(--line); }
+figcaption { font-size: 13px; color: var(--muted); padding: 6px 2px 0; }
+ol, ul { padding-left: 22px; margin: 0; }
+li { margin: 6px 0; }
+code { background: var(--code); padding: 2px 6px; border-radius: 5px; font-size: 14px; font-family: ui-monospace, "SF Mono", Menlo, monospace; overflow-wrap: anywhere; }
+pre { background: var(--code); padding: 12px 14px; border-radius: 8px; overflow-x: auto; font-size: 14px; margin: 8px 0; }
+.cols { display: grid; grid-template-columns: 1fr 1fr; gap: 32px; }
+@media (max-width: 760px) { .cols { grid-template-columns: 1fr; } .meta { display: block; margin: 12px 0 0; } }
+table { border-collapse: collapse; width: 100%; font-size: 14px; }
+td, th { text-align: left; padding: 8px 10px 8px 0; border-bottom: 1px solid var(--line); vertical-align: top; }
+th { color: var(--muted); font-weight: 600; }
+.note { color: var(--muted); font-size: 14px; }
+footer { max-width: 1080px; margin: 0 auto; padding: 24px; color: var(--muted); font-size: 13px; }
+</style>
+</head>
+<body>
+<header class="hero">
+  <div class="in">
+    <h1>중앙대 실사 캠퍼스</h1>
+    <p>중앙대학교 서울캠퍼스를 걸어 다니는 macOS 게임. 사진에서 잰 자리와 재질로 짓고, 자체 경로 추적 엔진 (Swift + Metal) 으로 그립니다.</p>
+    <a class="btn" href="https://github.com/LHC0312/cau-native/releases/latest/download/CAU-native-macos.zip">macOS 용 내려받기</a>
+    <span class="meta">zip 187 MB · Apple Silicon · macOS 26 이상</span>
+  </div>
+</header>
+<main>
+  <section>
+    <h2>장면</h2>
+    <div class="grid">
+      <figure><img src="img/pano11739_hero.jpg" alt="302관 정문 앞 큰 길" loading="lazy"><figcaption>정문 앞 큰 길 (렌더)</figcaption></figure>
+      <figure><img src="img/pano11765_hero.jpg" alt="310관 동쪽 마당" loading="lazy"><figcaption>310관 100주년기념관 동쪽 마당 (렌더)</figcaption></figure>
+      <figure><img src="img/pano11757_hero.jpg" alt="308관 기숙사 경사로" loading="lazy"><figcaption>308관 기숙사 경사로 (렌더)</figcaption></figure>
+      <figure><img src="img/car_tw6.jpg" alt="전산정보관 북쪽 길 주차된 차" loading="lazy"><figcaption>전산정보관 북쪽 길 (렌더)</figcaption></figure>
+      <figure><img src="img/car_cmp01.jpg" alt="주차장의 경차" loading="lazy"><figcaption>주차장 (렌더)</figcaption></figure>
+      <figure><img src="img/car_suv10.jpg" alt="SUV" loading="lazy"><figcaption>주차된 SUV (렌더)</figcaption></figure>
+    </div>
+  </section>
+
+  <section class="cols">
+    <div>
+      <h2>설치</h2>
+      <ol>
+        <li>위 단추로 <code>CAU-native-macos.zip</code> 을 받아 압축을 풉니다 (예: <code>~/Downloads/CAU-native</code>).</li>
+        <li>서명하지 않은 실행 파일이라, 처음 한 번 터미널에서 내려받기 격리 표시를 풉니다:
+          <pre>xattr -dr com.apple.quarantine ~/Downloads/CAU-native</pre></li>
+        <li><code>CAU 실행.command</code> 를 두 번 누르거나 터미널에서:
+          <pre>~/Downloads/CAU-native/native/bin/cau play</pre></li>
+      </ol>
+      <p class="note">필요: Apple Silicon Mac (M1 이상, M3 이상은 하드웨어 광선 추적으로 더 빠름), macOS 26 이상. 처음 켤 때 캠퍼스를 짓느라 수십 초 걸립니다.</p>
+    </div>
+    <div>
+      <h2>조작</h2>
+      <table>
+        <tr><th>마우스</th><td>클릭으로 잡기, Esc 로 풀기</td></tr>
+        <tr><th>WASD</th><td>이동 (Shift 달리기, Space 점프)</td></tr>
+        <tr><th>F</th><td>걷기 / 날기 (날 때 Space 위, C 아래)</td></tr>
+        <tr><th>[ ]</th><td>시각 15 분씩 앞뒤로</td></tr>
+        <tr><th>- =</th><td>노출 보정 (E 자동 노출)</td></tr>
+        <tr><th>1 ~ 4</th><td>렌더 배율 0.33 / 0.5 / 0.75 / 1</td></tr>
+        <tr><th>P</th><td>지금 자리 출력</td></tr>
+      </table>
+      <p class="note">멈춰 서면 0.35 초 뒤부터 경로 추적이 쌓여 화질이 올라갑니다.</p>
+    </div>
+  </section>
+
+  <section>
+    <h2>어떻게 만드나</h2>
+    <ul>
+      <li>건물, 땅, 길, 나무, 소품은 VR 파노라마, 드론 사진, 정사영상에서 잰 자리와 크기로 규칙 생성기가 짓습니다. 사진을 그대로 붙이지 않고, 잰 색과 재질을 물리 기반 재질로 그립니다.</li>
+      <li>엔진은 외부 라이브러리 없이 Swift + Metal 로 쓴 경로 추적기입니다. 물리 대기 (Hillaire 2020), 해 위치 (NOAA 식, 위도 37.5045°), MetalFX 노이즈 제거 / 확대를 씁니다.</li>
+      <li>주차된 차는 Blender 생성기로 만든 원형 다섯 (경차 / 세단 / 준대형 / SUV 둘) 이고, 칠은 투명 코팅 아래 금속 조각 재질입니다.</li>
+    </ul>
+    <figure style="margin-top:18px"><img src="img/cars_before_after.jpg" alt="차 모형 전후 비교" loading="lazy"><figcaption>12-02 차 다시 짓기: 왼쪽 전, 오른쪽 후 (같은 시점 렌더)</figcaption></figure>
+    <p style="margin-top:18px">코드: <a href="https://github.com/LHC0312/cau-native">github.com/LHC0312/cau-native</a> · 지난 판: <a href="https://github.com/LHC0312/cau-native/releases">릴리스</a></p>
+  </section>
+
+  <section>
+    <h2>자료 출처</h2>
+    <table>
+      <tr><th>재질 질감</th><td>ambientCG, Poly Haven (CC0 1.0)</td></tr>
+      <tr><th>땅 높이</th><td>국토지리정보원 1:5000 수치지형도 (가공)</td></tr>
+      <tr><th>보도 색 / 바닥 분류 근거</th><td>서울시 S-Map 2025 정사영상 (가공)</td></tr>
+      <tr><th>캠퍼스 밖 건물 / 녹지</th><td>© OpenStreetMap contributors (ODbL 1.0), V-World</td></tr>
+      <tr><th>교내 표지 / 사진 결</th><td>중앙대학교</td></tr>
+    </table>
+  </section>
+</main>
+<footer>중앙대 실사 캠퍼스 · 비상업 공개 프로젝트 · 화면은 모두 엔진 렌더입니다.</footer>
+</body>
+</html>
