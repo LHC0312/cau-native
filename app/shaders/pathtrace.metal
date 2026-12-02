@@ -28,7 +28,7 @@ inline bool U_night_on(const thread Scene &S) { return S.nightWin.x > 0; }
 inline int U_season(const thread Scene &S) { return S.season; }
 
 struct Surf {
-  float3 p, ng, n, base, emis; float rough, metal, opacity; uint flags; float ior, transmission; float2 uv; uint kind; float3 ftint;
+  float3 p, ng, n, base, emis; float rough, metal, opacity; uint flags; float ior, transmission; float2 uv; uint kind; float3 ftint; float coatR;
 };
 
 // Wächter & Binder 2019, Ray Tracing Gems 6장: 자기 교차를 피하는 원점 밀기
@@ -74,7 +74,7 @@ inline float proxyBlock(const thread Scene &S, const thread Hit &h, float3 rd, M
   return 1.0f - exp(-tau * h.distance / max(m.ior, 0.1f));
 }
 inline Surf surface(const thread Scene &S, const thread Hit &h, float3 ro, float3 rd, float cone, float2 jit) {
-  Surf s;
+  Surf s; s.coatR = 0.035f;
   InstData inst = S.insts[h.instance_id];
   SubMesh sm = S.subs[inst.subBase + h.geometry_id];
   uint base = sm.indexOffset + h.primitive_id * 3;
@@ -414,12 +414,16 @@ inline float3 envBRDF(float3 f0, float r, float NoV) {
   return f0 * AB.x + AB.y;
 }
 
-struct Lobe { float3 f0, diff, trans; float a, pSpec, pT; };
+struct Lobe { float3 f0, diff, trans; float a, pSpec, pT, aC, pC; };
 inline Lobe lobe(const thread Surf &s, float NoV) {
   Lobe l; l.f0 = mix(float3(0.04f) * s.ftint, s.base, s.metal); l.diff = s.base * (1 - s.metal); l.a = s.rough * s.rough;
   float ls = luminance(envBRDF(l.f0, s.rough, NoV)), ld = luminance(l.diff);
   l.pSpec = clamp(ls / max(ls + ld, 1e-4f), 0.08f, 0.95f);
-  l.trans = 0; l.pT = 0;
+  l.trans = 0; l.pT = 0; l.aC = 0; l.pC = 0;
+  if (s.flags & F_COAT) {   // 투명 코팅: 표본 확률 = 코팅 프레넬 몫
+    float fc = F_Schlick(float3(0.04f), NoV).x; l.aC = s.coatR * s.coatR;
+    l.pC = clamp(fc / max(fc + (ls + ld) * (1 - fc), 1e-4f), 0.1f, 0.9f); l.pSpec *= (1 - l.pC);
+  }
   if (s.flags & F_LEAF) {   // 잎: 뒷면 확산 투과 (투과색은 반사보다 노랗고 밝음, 어림)
     l.trans = s.base * float3(1.1f, 1.15f, 0.6f);
     float lt = luminance(l.trans); l.pT = clamp(lt / max(lt + ld + ls, 1e-4f), 0.1f, 0.6f); l.pSpec *= (1 - l.pT);
@@ -434,13 +438,18 @@ inline float3 evalBRDF(const thread Surf &s, const thread Lobe &l, float3 v, flo
   float3 F = F_Schlick(l.f0, VoH);
   float3 spec = F * (D_GGX(NoH, l.a) * G2(NoL, NoV, l.a) / (4 * NoV));   // 이미 x NoL
   float3 diff = l.diff * (1 - F_Schlick(l.f0, NoV)) * (NoL / PI);
+  if (l.pC > 0) {   // 코팅 정반사 + 아래 층은 코팅을 두 번 지나며 (1 - F) 씩 줄어듦
+    float fv = F_Schlick(float3(0.04f), NoV).x, fl = F_Schlick(float3(0.04f), NoL).x, fh = F_Schlick(float3(0.04f), VoH).x;
+    return (spec + diff) * ((1 - fv) * (1 - fl)) + fh * D_GGX(NoH, l.aC) * G2(NoL, NoV, l.aC) / (4 * NoV);
+  }
   return spec + diff;
 }
 inline float pdfBRDF(const thread Surf &s, const thread Lobe &l, float3 v, float3 L) {
   float NoL = dot(s.n, L), NoV = max(dot(s.n, v), 1e-4f); if (NoL <= 0) return l.pT * max(-NoL, 0.0f) / PI;
   float3 H = normalize(v + L); float NoH = saturate(dot(s.n, H));
   float ps = G1(NoV, l.a) * D_GGX(NoH, l.a) / (4 * NoV);
-  return l.pSpec * ps + (1 - l.pSpec - l.pT) * NoL / PI;
+  float pc = l.pC > 0 ? l.pC * G1(NoV, l.aC) * D_GGX(NoH, l.aC) / (4 * NoV) : 0.0f;
+  return pc + l.pSpec * ps + (1 - l.pC - l.pSpec - l.pT) * NoL / PI;
 }
 
 inline float powerH(float a, float b) { return a * a / max(a * a + b * b, 1e-20f); }
@@ -580,7 +589,7 @@ kernel void pathTrace(uint2 gid [[thread_position_in_grid]],
     }
     coneW += spread * h.distance;
     Surf s = surface(S, h, ro, rd, ((U.flags >> 8) & 1u) && b >= 1 && (U.flags & 4u) ? -1.0f : coneW, float2(rng.next(), rng.next()));
-    s.rough = max(s.rough, pathRough);
+    s.rough = max(s.rough, pathRough); s.coatR = max(s.coatR, pathRough);
     { uint dbg = (U.flags >> 4) & 15u;   // 측정용 (CAU_DBG)
       if (dbg == 1u) {   // 갈래 가림판 (CAU_LIN 로 읽음): R 창/유리 8, 수평 2, 수직 0.5 / G 잎 8 / B 해 받음 8 / 하늘 = (0, 2, 0)
         float3 o3 = 0; float3 vv = -rd;
@@ -632,7 +641,7 @@ kernel void pathTrace(uint2 gid [[thread_position_in_grid]],
     }
     if (!(s.flags & 0x400u) || b == 0 || lastDelta) { float3 c = thr * s.emis * U.sunIllum.w; if (b > 0) c *= min(1.0f, CLAMP_IND / max(luminance(c), 1e-6f)); L += c; }   // 등 머리는 NEE 가 맡으므로 확산 튐 뒤에는 안 셈 (이중 계산 / 반딧불 방지)
     float3 po = offsetRay(s.p, s.ng);
-    bool specHit = prevSpec && ((s.flags & F_WINDOW) || s.metal > 0.5f || s.rough < 0.1f);   // 앞 튐이 정반사 표본일 때만 (비용: 확산 광선이 맞은 유리까지 이으면 11764 +3.8 ms)   // 정반사 위주 표면은 캐시 (확산값) 로 끊지 않고 한 번 더 감 (11-18 밤: 금속 세로살에 비친 유리 -> 하늘이 빠져 실시간이 기준의 0.5~0.6)
+    bool specHit = prevSpec && ((s.flags & (F_WINDOW | F_COAT)) || s.metal > 0.5f || s.rough < 0.1f);   // 앞 튐이 정반사 표본일 때만 (비용: 확산 광선이 맞은 유리까지 이으면 11764 +3.8 ms)   // 정반사 위주 표면은 캐시 (확산값) 로 끊지 않고 한 번 더 감 (11-18 밤: 금속 세로살에 비친 유리 -> 하늘이 빠져 실시간이 기준의 0.5~0.6)
     if ((U.flags & 4u) && b >= 1 && !(specHit && b < maxB && !((U.flags >> 8) & 8u))) {   // 빛 캐시 (해 직접 + 간접 전체 조도): 둘째 표면은 그림자 광선 없이 캐시만. CAU_PERF 8 = 옛 방식
       bool fnd; float3 E = cacheQuery(cache, s.p, s.ng, U.camPos.xyz, fnd);
       float3 Eb = E; if (lb.pT > 0 && !((U.flags >> 8) & 4u)) { bool fb; float3 q = cacheQuery(cache, s.p, -s.ng, U.camPos.xyz, fb); if (fb) Eb = q; }   // 잎 투과 = 뒷면 칸 조도 (11-18 밤: 같은 쪽 조도로 세어 해 받는 뒷면 빛이 빠졌음. pano11739 실시간 / 256 spp 기준 수관 0.69 -> 0.76, 바닥 0.995 그대로)
@@ -656,8 +665,10 @@ kernel void pathTrace(uint2 gid [[thread_position_in_grid]],
     float3 T, B; basis(s.n, T, B);
     float3 vl = float3(dot(v, T), dot(v, B), dot(v, s.n));
     float3 Ldir; float u0 = rng.next(); float2 u = float2(rng.next(), rng.next());
-    prevSpec = u0 < lb.pSpec;
-    if (u0 < lb.pSpec) { float3 m = sampleVNDF(vl, lb.a, u); float3 l = reflect(-vl, m); Ldir = T * l.x + B * l.y + s.n * l.z; pathRough = max(pathRough, s.rough * 0.8f); spread += s.rough * s.rough * 0.5f; }
+    bool coatS = u0 < lb.pC; if (!coatS) u0 -= lb.pC;
+    prevSpec = coatS || u0 < lb.pSpec;
+    if (coatS) { float3 m = sampleVNDF(vl, lb.aC, u); float3 l = reflect(-vl, m); Ldir = T * l.x + B * l.y + s.n * l.z; pathRough = max(pathRough, s.coatR * 0.8f); spread += s.coatR * s.coatR * 0.5f; }
+    else if (u0 < lb.pSpec) { float3 m = sampleVNDF(vl, lb.a, u); float3 l = reflect(-vl, m); Ldir = T * l.x + B * l.y + s.n * l.z; pathRough = max(pathRough, s.rough * 0.8f); spread += s.rough * s.rough * 0.5f; }
     else { float rr = sqrt(u.x), ph = 2 * PI * u.y; float3 l = float3(rr * cos(ph), rr * sin(ph), sqrt(max(0.0f, 1 - u.x)));
       if (u0 < lb.pSpec + lb.pT) l.z = -l.z;   // 잎 투과: 뒷면 반구
       Ldir = T * l.x + B * l.y + s.n * l.z; pathRough = max(pathRough, 0.45f); spread = max(spread, 0.25f); }
@@ -665,7 +676,7 @@ kernel void pathTrace(uint2 gid [[thread_position_in_grid]],
     float3 f = evalBRDF(s, lb, v, Ldir);
     if (pdf <= 1e-6f || all(f <= 0)) break;
     thr *= f / pdf;
-    lastPdf = pdf; lastDelta = lb.a < 0.002f;
+    lastPdf = pdf; lastDelta = coatS ? lb.aC < 0.002f : lb.a < 0.002f;
     // 러시안 룰렛
     if (b >= 2) { float q = clamp(max(thr.x, max(thr.y, thr.z)), 0.05f, 0.95f); if (rng.next() > q) break; thr /= q; }
     ro = dot(Ldir, s.ng) > 0 ? po : offsetRay(s.p, -s.ng); rd = Ldir;

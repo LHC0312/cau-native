@@ -49,6 +49,7 @@ struct VAttr { uint nrm; uint pad; float2 uv; uint col; ushort rough; ushort met
 #define F_LEAF 32u
 #define F_TERRAIN 64u
 #define F_WINDOW 0x200u
+#define F_COAT 0x2000u   // 12-02 차 칠: 투명 코팅 (유전체 F0 0.04, 거칠기 Surf.coatR) 아래 칠 (안료 확산 + 금속 조각 = metal / rough). NIST 금속 회색 칠 측정 = 4 % 프레넬 거울 + 27 % 방향성 확산
 #define F_PROXY 0x800u   // 간접광 대용 수관 (transmission = 막힘 확률)
 // 인스턴스 마스크: 1 불투명, 2 유리, 4 대용 수관, 8 진짜 나무 (대용이 있을 때)
 #define M_VIEW 0x0Bu      // 첫 광선 / 정반사 / 누적: 진짜 나무

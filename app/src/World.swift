@@ -191,7 +191,7 @@ final class World {
     func addInst(_ M: simd_float4x4, _ o: ObjRec, _ sb: Int, _ mb: Int, _ i: Int) {
       if usedGeo[o.geo] < 0 { usedGeo[o.geo] = blasGeo.count; blasGeo.append(o.geo) }
       let c = M.columns
-      raws.append(RawInstance(m: (c.0.x, c.0.y, c.0.z, c.1.x, c.1.y, c.1.z, c.2.x, c.2.y, c.2.z, c.3.x, c.3.y, c.3.z), options: MTLAccelerationStructureInstanceOptions.opaque.rawValue, mask: o.mats.contains(where: { $0.flags & (MatFlag.glass | MatFlag.water) != 0 }) ? 0x02 : (o.name.hasPrefix("treeproxy|") ? 0x04 : (o.name.hasPrefix("tree|") && World.useTreeProxy ? 0x08 : 0x01)), iftOffset: 0, asIndex: UInt32(usedGeo[o.geo])))
+      raws.append(RawInstance(m: (c.0.x, c.0.y, c.0.z, c.1.x, c.1.y, c.1.z, c.2.x, c.2.y, c.2.z, c.3.x, c.3.y, c.3.z), options: MTLAccelerationStructureInstanceOptions.opaque.rawValue, mask: o.mats.contains(where: { $0.flags & (MatFlag.glass | MatFlag.water) != 0 }) ? 0x02 : ((o.name.hasPrefix("treeproxy|") || o.name.hasPrefix("carproxy|")) ? 0x04 : ((o.name.hasPrefix("tree|") || o.name.hasPrefix("car|")) && World.useTreeProxy ? 0x08 : 0x01)), iftOffset: 0, asIndex: UInt32(usedGeo[o.geo])))
       insts.append(InstData(subBase: UInt32(sb), matBase: UInt32(mb), flags: (o.tints.isEmpty ? 0 : o.tintMode) | (o.flagsX.isEmpty ? 0 : o.flagsX[i]), tint: o.tints.isEmpty ? 0 : o.tints[i]))
     }
     for o in B.objs {

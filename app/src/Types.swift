@@ -105,4 +105,4 @@ func sunDirection(year: Int, month: Int, day: Int, hourKST: Double, lat: Double 
 }
 
 struct LampGPU { var posFlux: SIMD4<Float>; var colRad: SIMD4<Float> }
-enum MatFlagX { static let window: UInt32 = 0x200 }
+enum MatFlagX { static let window: UInt32 = 0x200, coat: UInt32 = 0x2000 }   // coat = 차 칠 투명 코팅 (12-02, common.h F_COAT)
