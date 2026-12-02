@@ -365,6 +365,7 @@ enum PondGarden {
       case "wood": GLBModels.matFix[id] = ["bench_wood": [0.16, 0.085, 0.045]]
       default: break
       }
+      if let mf = p["mat_fix"] as? [String: [Double]] { var f = GLBModels.matFix[id] ?? [:]; for (k2, v) in mf { f[k2] = v }; GLBModels.matFix[id] = f }   // 12-02: 재질 이름별 색 (사진, 예: 볼록 거울 붉은 기둥 / 주황 뒤판)
       let y = inPath(SIMD2(X, Z)) ? (smoothY(X, Z) ?? Gardens.groundY(X, Z)) + 0.03 : Gardens.groundY(X, Z)
       var M = simd_float4x4(simd_quatf(angle: Float(p["yaw"] as? Double ?? 0) * .pi / 180, axis: SIMD3(0, 1, 0)))
       let sc = Float(p["scale"] as? Double ?? 1); M = M * simd_float4x4(diagonal: SIMD4(sc, sc, sc, 1))
