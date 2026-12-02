@@ -229,7 +229,8 @@ enum CampusGround {
           }
           let oldP = groups[gi].P
           var moved = [Bool](repeating: false, count: oldP.count)
-          for vi in groups[gi].P.indices { let (ok, d) = inside(groups[gi].P[vi]); if ok { curP = groups[gi].P[vi]; groups[gi].P[vi].y = target(d) + (groups[gi].cls == "mark" ? 0.01 : 0); moved[vi] = true; nv += 1 } }
+          let addMode = it["add"] as? Bool ?? false   // 12-02: add = 높이를 덮어쓰지 않고 (target - 시작 높이) 만큼 더함 (땅이 통째로 기울 때 화단 / 연석 상대 높이 유지, 302 정문 앞)
+          for vi in groups[gi].P.indices { let (ok, d) = inside(groups[gi].P[vi]); if ok { curP = groups[gi].P[vi]; groups[gi].P[vi].y = addMode ? groups[gi].P[vi].y + (target(d) - y0) : target(d) + (groups[gi].cls == "mark" ? 0.01 : 0); moved[vi] = true; nv += 1 } }
           // 상자 경계에 걸친 삼각형: 안 꼭짓점만 내려가 밖 (예: 유리선 안쪽 높은 타일) 과 0.5 m 넘게 벌어지면 긴 쐐기 / 세로 줄로 섰음 (11-19 310 현관 A, 땅 세션 r41 ent5) -> 뺌
           var keep2 = [UInt32](); var k2 = 0
           while k2 + 2 < groups[gi].I.count {

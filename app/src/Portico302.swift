@@ -7,7 +7,7 @@ import simd
 enum Portico302 {
   static func add(_ B: MeshBuilder, tex: TextureLib) {
     var c = SIMD2<Float>(-314.52, 205.08); var n = normalize(SIMD2<Float>(-0.488, 0.873))
-    let W: Float = 7.9, H: Float = 6.18, y0: Float = 51.11 - H / 2
+    let W: Float = 7.9, y0: Float = 48.41, H: Float = 51.11 + 6.18 / 2 - y0   // 12-02 (pano11739 az15): 문 바닥 48.02 -> 48.41. 같은 시점 창 줄은 사진과 맞는데 (거리 / 기울기 맞음) 문 밑만 19 화소 (22.7 m 에서 0.39 m) 낮았음 = 사진 마당이 문 쪽으로 오르막 (height_fix 302 정문 앞 마당). 위 끝 54.2 는 그대로
     // 창 칸처럼 가장 가까운 평행 lite 벽면 (2.5 m 안) 에 붙임 (잰 창 자리와 lite 벽이 1 m 넘게 어긋나 처음엔 박공이 벽 속에 묻혔음)
     var best: (Float, Campus.Wall)? = nil
     for wl in Campus.walls where dot(wl.n, n) > 0.9 && 51.11 > wl.y0 && 51.11 < wl.y1 + 0.5 {
@@ -69,8 +69,10 @@ enum Portico302 {
       quad(0, a + e, b + e, b + e + up, a + e + up); quad(0, a + e + up, b + e + up, b + up, a + up); quad(0, a, b, b + e, a + e)
     }
     // 앞 낮은 단 (사진: 문 앞 회색 판석 단, 폭 약 12 m, 깊이 3 m): 윗면 = 문 바닥, 밑은 땅 속까지
-    var gl = Float.infinity; for uu: Float in [-6, 0, 6] { for ww: Float in [0.5, 3] { gl = min(gl, gnd(uu, ww)) } }
-    if y0 - gl > 0.04 { box(0, -6, 6, -0.1, 3.0, gl - 0.2, y0) }
+    // 12-02 (pano11739 az15, B20): 단 깊이 3 m -> 1.3 m. 사진에서 단 앞 끝 띠가 렌더의 약 0.4 배 높이 (문 밑 ~ 단 끝 화소 5 대 12, 같은 시점) = 깊이 비 어림. 3 m 단이 장애인 칸 파란 칠 자리를 덮었음
+    let dep: Float = 1.3
+    var gl = Float.infinity; for uu: Float in [-6, 0, 6] { for ww: Float in [0.5, dep] { gl = min(gl, gnd(uu, ww)) } }
+    if y0 - gl > 0.04 { box(0, -6, 6, -0.1, dep, gl - 0.2, y0) }
     var mats = [Material]()
     var st = Material(); st.baseColor = SIMD4(0.56, 0.55, 0.52, 1); st.rough = 0.6; st.texBase = tex.index("granite"); mats.append(st)
     var sg = Material(); sg.baseColor = SIMD4(0.78, 0.78, 0.76, 1); sg.rough = 0.5; mats.append(sg)

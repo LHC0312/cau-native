@@ -72,6 +72,8 @@ EXTRA['lot_grassblock'] = {'albedo': [0.09, 0.105, 0.092], 'rough': 0.9, 'tex': 
     'src': '12-02 정밀 데크 잔디블록과 같은 값 (Precise.swift lot: 드론 B10_000548 선형 가운데의 옆 포장 약 0.3 배, 어림), 셰이더 kind 9'}
 EXTRA['mark_blue'] = {'albedo': [0.035, 0.16, 0.42], 'rough': 0.6, 'tex': 'concrete', 'kind': 0,
     'src': '12-02 장애인 주차 칸 파란 칠: 드론 B10_000548 / 파노 pano11757 az0 의 맑은 파랑 (선형 어림, 도료 색표 근처)'}
+EXTRA['mark_blue_faded'] = {'albedo': [0.38, 0.5, 0.58], 'rough': 0.7, 'tex': 'concrete', 'kind': 0,
+    'src': '12-02 302 정문 앞 바랜 장애인 칸 칠 (pano11739 az15: 칠 / 옆 포장 선형 비 1.10 1.53 2.11 x 포장 평균 알베도 약 0.32 0.31 0.28, 흰 줄 섞임)'}
 for n, m_ in EXTRA.items(): out.setdefault(n, m_)
 json.dump({'note': 'tools/campus_mats.py 가 만듦 (손으로 고치지 말 것)', 'mats': out}, open(CG + '/native/data/campus/mats.json', 'w'), ensure_ascii=False, indent=1)
 for n, m in out.items(): print(n, m['albedo'], m['tex'], m['src'][:50])
