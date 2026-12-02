@@ -160,7 +160,7 @@ if mode == "survey" {
     if f.count < 6 || f[0].hasPrefix("#") { continue }
     var c = Camera(); let x = Float(f[1])!, z = Float(f[2])!
     let eye = f.count > 6 ? Float(f[6])! : 1.6
-    c.pos = SIMD3(x, (Campus.ground.map { Campus.height($0, x, z) } ?? 0) + eye, z)
+    c.pos = SIMD3(x, f.count > 7 ? Float(f[7])! : (Campus.ground.map { Campus.height($0, x, z) } ?? 0) + eye, z)   // 12-02: 8 번째 칸 = 절대 높이 (파노 카메라, 정밀 모형 바닥 위 등)
     c.yaw = Float(f[3])! * .pi / 180; c.pitch = Float(f[4])! * .pi / 180; c.fovY = Float(f[5])! * .pi / 180
     R.accumN = 0
     for _ in 0..<2 {

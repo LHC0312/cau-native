@@ -430,7 +430,7 @@ enum Lawn {
       while x < G.x0 + Float(G.nx) - 2 {
         if let bx = limitBox, x < bx.x || x > bx.z || z < bx.y || z > bx.w { x += S; continue }
         let jx = x + rng.r(-0.3, 0.3), jz = z + rng.r(-0.3, 0.3)
-        func isLawn(_ x: Float, _ z: Float) -> Bool { (CampusGround.lawnOK(x, z) ?? (Campus.classAt(x, z) == 5 && !Roads.onRoad(x, z) && Surround.surfaceLo(x, z) == nil)) && !SoccerField.inside(x, z) }   // 310 둘레 층 면 (계단 / 포장) 위는 뺌 (pano16366 짝 r35: 계단 디딤판에 풀잎)
+        func isLawn(_ x: Float, _ z: Float) -> Bool { (CampusGround.lawnOK(x, z) ?? (Campus.classAt(x, z) == 5 && !Roads.onRoad(x, z) && Surround.surfaceLo(x, z) == nil && !Precise.covers(x, z))) && !SoccerField.inside(x, z) }   // 310 둘레 층 면 (계단 / 포장) 위는 뺌 (pano16366 짝 r35: 계단 디딤판에 풀잎)
         if isLawn(jx, jz) {
           // 조각 (1.6 m, 돌리면 반지름 1.13) 이 잔디 밖으로 넘치면 줄임: 잔디판 사이 좁은 돌길 위로 풀잎이 났음 (11-19 정문 광장, VR pano11837 은 길이 깨끗)
           let soft: Set<String> = ["lawn", "forest_floor", "shrub_bed", "topiary", "bare_soil", "soil"]
