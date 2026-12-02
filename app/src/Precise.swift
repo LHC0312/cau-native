@@ -55,8 +55,12 @@ enum Precise {
         if cross(b - a, C - a).y > 0 { soffit += [a, C, b] } else { soffit += [a, b, C] }   // 아래를 봄
       }
     }
+    // 308 기숙사 경사로 서쪽 면 (12-02, pano11757 az195 짝 r64): 사진 = 유리 커튼월이 경사로 벽 선 x -187.9 위 (그 앞 화강 모퉁이 왼끝 방위 190.7 -> z 425.68 면에서 x -187.9, 잼),
+    //  모형은 x -187.0 (0.9 m 동쪽). 유리면 (bdormglazed / bdormrib) 꼭짓점 x -187.0 (z 425.5~446, y < 60.3) 을 -187.9 로. 살 (bdormrib 세로 돌 살) 은 사진에 없음 (가는 은색 가로살) -> 아래에서 뺌
+    for i in P.indices { let q = P[i]; if abs(q.x + 187.0) < 0.15 && q.z > 425.4 && q.z < 446.0 && q.y < 60.3 && q.y > 39.9 { P[i].x = -187.9 } }
     var I = [UInt32](); var G = [(start: Int, count: Int, mat: Int)](); var mats = [Material]()
     var railQ = [SIMD3<Float>]()
+    var dormStone = [UInt32]()
     let deckDbg = ProcessInfo.processInfo.environment["CAU_DECKDBG"] != nil
     var southN = [String: Int]()   // 당긴 덱 남쪽 옆면 원래 재질 (확인용)
     var bandFins = [SIMD3<Float>](), bandFinN = [SIMD3<Float>](), finSeen = Set<SIMD2<Int32>>()   // 310 위 유리 띠 돌 지느러미 (아래)
@@ -79,6 +83,23 @@ enum Precise {
         }
         // 310 지붕 덱 북쪽 주차장 (11-18 밤, 땅 세션 지적 + 드론 B10_000548 2025 확인): 'metal' + 'railfill' (난간 채움판, 창 유리 재질이라 검은 판) 1.1 m (z 407.7, x -193.8..-153.8) 은 사진 / 드론에 없음 (열린 잔디블록 주차장 + 전기차 충전기) -> 뺌. 'deck' 수평 면 (884 m2, mats.json 값 없음 -> 기본 갈색) 은 잔디블록 -> 따로 묶음. 'stone' 띠 (87 m2) 는 사진의 주차장 안 콘크리트 통로라 그대로
         let lotBox = { (q: SIMD3<Float>) -> Bool in q.x > -200.5 && q.x < -141.5 && q.z > 388.5 && q.z < 412.5 && q.y > 47 && q.y < 49.6 }
+        // 12-02 (pano11757 az175, 짝 r64 a175v): 308 현관 면 (z 444.05) 돌 띠 자리 (y 52~54.8) 의 커튼월 판 + 살 (bdormcw / bdormrib) 은 사진에 없음 (사진 = 유리문 49.83~52.35 위 밝은 돌 띠 + '308') -> 뺌, 띠는 셰이더 kind 13
+        if name == "bdormpath" {   // 12-02: 경사로 서쪽 벽 (facade_overlay, 현관까지 이음) 위로 삐져나온 조각 (사진 = 벽 + 유리만)
+          func inP(_ q: SIMD3<Float>) -> Bool { q.x > -189.6 && q.z > 425.5 && q.z < 428.1 }
+          if inP(a) && inP(b) && inP(c) { k += 3; continue }
+        }
+        if name == "bdormrib" {   // 12-02: 경사로 서쪽 유리면 세로 돌 살 (옮긴 x -187.9 둘레) 뺌
+          func onW(_ q: SIMD3<Float>) -> Bool { let okX = abs(q.x + 187.9) < 0.2, okZ = q.z > 425.4 && q.z < 446.0; return okX && okZ && q.y < 60.3 }
+          if onW(a) && onW(b) && onW(c) { k += 3; continue }
+        }
+        if name == "bdormframe" {   // 12-02: 북쪽 끝 면 (z 425.72, x -189.03~-186.95) 아래 60.2 = 사진 밝은 화강 모퉁이 벽 (짙은 금속 틀 아님)
+          func onN(_ q: SIMD3<Float>) -> Bool { let okZ = abs(q.z - 425.72) < 0.05, okX = q.x > -189.1 && q.x < -186.9; return okZ && okX }
+          if onN(a) && onN(b) && onN(c) { dormStone += [UInt32(off + k), UInt32(off + k + 1), UInt32(off + k + 2)]; k += 3; continue }
+        }
+        if name == "bdormcw" || name == "bdormrib" {
+          func inBand(_ q: SIMD3<Float>) -> Bool { let okZ = abs(q.z - 444.05) < 0.4, okX = q.x > -186.5 && q.x < -183.5, okY = q.y > 51.9 && q.y < 54.9; return okZ && okX && okY }
+          if inBand(a) && inBand(b) && inBand(c) { k += 3; continue }
+        }
         if (name == "metal" || name == "railfill") && lotBox(a) && lotBox(b) && lotBox(c) && [a, b, c].allSatisfy({ abs($0.z - 407.7) < 0.6 || abs($0.z - deckCut) < 0.01 }) { k += 3; continue }
         // 310 북쪽 낮은 덩어리 벽 (11-18 밤, 땅 세션 지적 + 사진 pano11757 을 벽면 x -193.7 에 편 정사 2 cm): 높이 55.2 아래는 짙은 회색 돌판 (같은 사진 위 화강의 0.31 배, 둘 다 해 받음 — 문 차양 그림자로 확인) -> 따로 묶음 (셰이더 kind 10 이 높이로 나눔)
         let inLow = { (q: SIMD3<Float>) -> Bool in
@@ -136,7 +157,7 @@ enum Precise {
         }
         k += 3
       }
-      G.append((s, I.count - s, mats.count))
+      G.append((s, I.count - s, mats.count)); if ProcessInfo.processInfo.environment["CAU_INSTLIST"] == "1" { print("GEOMAT \(mats.count) \(name)") }
       do { var mm = material(name, M[name], tex); if name == "stone" { mm.kind = 10 }; mats.append(mm) }   // stone: 높이 55.2 아래 세로 면은 짙은 판석 (셰이더 kind 10)
       if !low.isEmpty { let s4 = I.count; I += low; G.append((s4, low.count, mats.count)); var m = material(name, M[name], tex); m.kind = 10; mats.append(m) }
       if !south.isEmpty { let s5 = I.count; I += south; G.append((s5, south.count, mats.count)); mats.append(material("stone", M["stone"], tex)) }
@@ -150,6 +171,8 @@ enum Precise {
         mats.append(m)
       }
     }
+    if !dormStone.isEmpty { let s6 = I.count; I += dormStone; G.append((s6, dormStone.count, mats.count)); var m = material("bdormwall", M["bdormwall"], tex); m.baseColor = SIMD4(0.50, 0.48, 0.44, 1); m.texBase = tex.index("granite_fine"); mats.append(m) }   // 사진 화강 (현관 돌 띠와 같은 밝기 어림)
+    if ProcessInfo.processInfo.environment["CAU_INSTLIST"] == "1" { for (k, g) in G.enumerated() { print("GEO precise \(k) mat \(g.mat) n \(g.count / 3)") } }   // 측정용 (CAU_DBG=7 묶음 번호)
     let geo = B.addGeo(positions: P, normals: nil, indices: I, groups: G)
     if !bandFins.isEmpty {
       let fg = B.addGeo(positions: bandFins, normals: nil, indices: (0..<UInt32(bandFins.count)).map { $0 }, groups: [(0, bandFins.count, 0)])

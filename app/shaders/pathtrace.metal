@@ -313,9 +313,15 @@ inline Surf surface(const thread Scene &S, const thread Hit &h, float3 ro, float
     if (min(min(q.x, 1 - q.x), min(q.y, 1 - q.y)) < 0.006f) s.base *= 0.6f;
     m.texBase = 0; s.rough = 0.8f;
   }
-  if (m.kind == 13 && abs(s.ng.y) < 0.3f && s.ng.z < -0.7f && s.p.y > 52.7f && s.p.y < 54.9f) {   // 기숙사 입구 (경사로 끝, 북쪽 면): 사진 pano11757 az166 = 유리문 (경사로 위 49.9 에서 약 2.8 m) 위 밝은 돌 띠 약 2.2 m (308 표지), 어림
+  if (m.kind == 13 && abs(s.ng.y) < 0.3f && abs(s.ng.z) > 0.7f && s.p.z > 443.5f && s.p.y > 54.53f && s.p.y < 57.2f) {   // 12-02: 돌 띠 위 = 열린 발코니 / 필로티 그늘 (사진 pano11757 az175: 난간 뒤 어두운 빈 곳), 짙은 무광
+    s.flags &= ~F_WINDOW; s.ftint = float3(1); s.base = float3(0.035f, 0.035f, 0.034f); s.rough = 0.9f; s.metal = 0; m.texBase = 0;
+  } else
+  if (m.kind == 13 && abs(s.ng.y) < 0.3f && abs(s.ng.z) > 0.7f && s.p.z > 443.5f && s.p.y > 52.35f && s.p.y <= 54.53f) {   // 12-02: 높이 = 사진 az175 화소를 면 (z 444.1) 에 교차 (52.35 / 54.53 잼), 법선 조건 abs (전엔 ng.z < -0.7 이라 안 걸려 띠가 유리로 보였음)   // 기숙사 입구 (경사로 끝, 북쪽 면): 사진 pano11757 az166 = 유리문 (경사로 위 49.9 에서 약 2.8 m) 위 밝은 돌 띠 약 2.2 m (308 표지), 어림
     s.flags &= ~F_WINDOW; s.ftint = float3(1); s.base = float3(0.55f, 0.53f, 0.49f); s.rough = 0.7f; s.metal = 0; m.texBase = 0;
     if (fract((s.p.y - 52.7f) / 0.55f) < 0.02f) s.base *= 0.7f;   // 판 줄눈
+  } else if (m.kind == 13 && abs(s.ng.y) < 0.3f && abs(s.ng.z) > 0.7f && s.p.z > 443.5f && s.p.y > 49.5f && s.p.y <= 52.35f) {   // 12-02: 308 유리문 줄 (사진 az175: 밝은 은회색 문틀, 문 폭 약 1.25 m, 위 가로대 51.65, 어림)
+    float u = (s.p.x + 187.0f) / 1.25f, du = min(fract(u), 1 - fract(u)) * 1.25f;
+    if (du < 0.05f || abs(s.p.y - 51.65f) < 0.04f || s.p.y > 52.27f) { s.flags &= ~F_WINDOW; s.ftint = float3(1); s.base = float3(0.40f, 0.41f, 0.42f); s.metal = 0.6f; s.rough = 0.35f; m.texBase = 0; }
   } else if (m.kind == 13) m.kind = 12;
   if ((m.kind == 14 && abs(s.ng.y) < 0.3f && s.p.y > 74.5f) || (m.kind == 15 && abs(s.ng.y) < 0.3f)) {   // 310 위 둥근 유리 띠 (findings b310 11-12: 띠 75.18~82.82, 셰이더 살 L2.glass_band.mullion 0.8475 m, 층 슬래브 78.78~79.54; 드론 B10_000548 = 촘촘한 세로살 + 가운데 어두운 띠)
     float2 t2 = normalize(float2(-s.ng.z, s.ng.x)); float u = fract(dot(s.p.xz, t2) / 0.8475f);
