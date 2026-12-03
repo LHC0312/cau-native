@@ -18,4 +18,8 @@ for sg in (1, -1):
     if best is None or s < best[0]: best = (s, E)
 E = best[1]; M = E.mean(0)
 print(f'pairs {len(E)}  flicker {E.mean():.2f}  p99 {np.percentile(M, 99):.1f}  p999 {np.percentile(M, 99.9):.1f}')
+import os
+if os.environ.get('ROI'):   # 12-04: 화면 일부 (비율 x0,y0,x1,y1) 만의 깜빡임 (예: 도서관 핀 면)
+    x0, y0, x1, y1 = [float(v) for v in os.environ['ROI'].split(',')]; R = E[:, int(y0 * h):int(y1 * h), int(x0 * w):int(x1 * w)]
+    print(f'ROI flicker {R.mean():.2f}  p99 {np.percentile(R.mean(0), 99):.1f}')
 cv2.imwrite(sys.argv[1] + '_flicker.jpg', cv2.applyColorMap(np.clip(cv2.resize(M, None, fx=0.5, fy=0.5) * 8, 0, 255).astype(np.uint8), cv2.COLORMAP_INFERNO))

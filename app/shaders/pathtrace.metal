@@ -370,19 +370,27 @@ inline Surf surface(const thread Scene &S, const thread Hit &h, float3 ro, float
     s.rough = 0.9f;
   }
   if (m.kind == 8 && abs(s.ng.y) < 0.3f) {   // 204 도서관 세로 핀 막 (11-18 밤 2 차, 사진 B22_001184 확대: 흰 판 2.62 m = 90 px 축척으로 핀 간격 약 0.15 m, 핀은 위아래로 끊기지 않음, 약 1.7 m 마다 가는 가로줄 — 어림)
+    // 12-04 얼레이싱 (사용자 "도서관 좀 얼레이싱도"): 핀 0.14 m 가 화소 (80 m 에서 약 0.1 m) 와 비슷해 움직이면 물결 / 깜빡임 -> 화소 발자국 (광선 원뿔 폭 / 비스듬함) 으로 상자 거르기:
+    //  핀 덮임 = 주기 사각파의 적분 차 / 발자국 (해석적), 핀색 / 가로 띠도 발자국이 크면 평균으로. 가까이 (발자국 << 핀) 는 옛 그림 그대로
     float2 t2 = normalize(float2(-s.ng.z, s.ng.x)); float u = dot(s.p.xz, t2) / 0.14f; float cell = floor(u);   // 핀 간격 0.14 m: 같은 화면 띠 FFT 주된 주기 사진 4.1 px, 0.2 m 렌더 6.1 px (잼) -> 0.2 x 4.1 / 6.1
+    float fp = cone > 0 && !(S.perf & 1024u) ? cone : 0.0f;   // 화소 발자국 (m). cone < 0 (질감 생략 길) = 거르기 없음, 시험 1024 = 옛 (안 거름)
+    float2 rh = rd.xz / max(length(rd.xz), 1e-4f); float cosH = max(abs(dot(rh, normalize(s.ng.xz))), 0.15f);   // 면을 비스듬히 볼수록 면 위 가로 발자국이 길어짐
+    float fu = fp / cosH / 0.14f, fv = fp / max(sqrt(1 - rd.y * rd.y), 0.15f);   // 발자국: 핀 주기 단위 (가로), m (세로)
     uint hf = pcg(uint(int(cell)) * 2246822519u);   // 핀마다 하나 (높이로 안 바뀜)
     float wfin = 0.45f + 0.15f * float(hf & 255u) / 255.0f;   // 3 차: 사진 띠 대비 (열 평균 std/mean 0.81, 틈 p10 0.013 / 핀 p90 0.58) 에 맞춰 덮임 45~60 %, 핀 밝게, 틈 어둡게
     // 가로 띠 (3 cm): 흰 판 (b204panel) 줄의 위 / 아래 높이마다 (사용자 11-18 밤 "가로선은 흰색 판의 위아래마다"). 판 줄 = 모형 꼭짓점 높이 27.98-30.60 / 31.73-34.35 / 35.48-38.10 (잼, render.json)
     const float TY[6] = { 27.98f, 30.60f, 31.73f, 34.35f, 35.48f, 38.10f };
-    bool transom = false; for (int k = 0; k < 6; k++) transom = transom || fabs(s.p.y - TY[k]) < 0.03f;
-    float fo = fract(u - 0.35f * (float((hf >> 24) & 255u) / 255.0f - 0.5f));   // 핀 자리 흔들기 (사진 간격 불규칙)
-    if (fo < wfin || transom) {
-      float r2 = float((hf >> 8) & 255u) / 255.0f, r3 = float((hf >> 16) & 255u) / 255.0f;
-      s.base = (r2 < 0.6f ? float3(0.74f, 0.85f, 0.79f) : float3(0.58f, 0.67f, 0.62f)) * (0.92f + 0.16f * r3);   // B/G 0.93: 드론 (흐림) 1.0~1.07, 눈높이 해 받는 pano11764 az70 0.83 의 가운데   // 핀 색: 사진 면 색도 R/G 0.86 B/G 1.0, 밝기 흔들림 작게
-      if (transom) s.base = float3(0.45f, 0.50f, 0.52f);
-      s.rough = 0.4f; s.metal = 0;
-      if (!transom) { float e = min(fo, wfin - fo) / wfin; s.n = normalize(s.n + float3(t2.x, 0, t2.y) * (fo < wfin * 0.5f ? -0.25f : 0.25f) * (1 - saturate(e * 6))); }   // 핀 모서리 둥긂
+    float tcov = 0; for (int k = 0; k < 6; k++) { float d = s.p.y - TY[k], hw = max(fv, 1e-4f) * 0.5f; tcov = max(tcov, saturate((min(d + 0.03f, hw) - max(d - 0.03f, -hw)) / (2 * hw))); }   // 띠 (반폭 3 cm) 와 발자국 상자가 겹친 몫
+    float sh = 0.35f * (float((hf >> 24) & 255u) / 255.0f - 0.5f);   // 핀 자리 흔들기 (사진 간격 불규칙)
+    float x = u - sh; float fcov;
+    if (fu < 0.02f) fcov = fract(x) < wfin ? 1.0f : 0.0f;   // 가까이: 옛 그대로
+    else { float h = min(fu, 4.0f) * 0.5f; auto I = [&](float y) { return floor(y) * wfin + min(fract(y), wfin); }; fcov = saturate((I(x + h) - I(x - h)) / (2 * h)); }   // 주기 사각파 상자 거르기 (이 핀의 덮임 / 흔들기로 어림)
+    float far = smoothstep(0.5f, 1.5f, fu);   // 발자국이 핀 주기 넘으면 핀마다 색 차 / 모서리 기울기도 평균으로
+    float r2 = float((hf >> 8) & 255u) / 255.0f, r3 = float((hf >> 16) & 255u) / 255.0f;
+    float3 finC = mix((r2 < 0.6f ? float3(0.74f, 0.85f, 0.79f) : float3(0.58f, 0.67f, 0.62f)) * (0.92f + 0.16f * r3), float3(0.676f, 0.778f, 0.722f), far);   // B/G 0.93: 드론 (흐림) 1.0~1.07, 눈높이 해 받는 pano11764 az70 0.83 의 가운데   // 핀 색: 사진 면 색도 R/G 0.86 B/G 1.0, 밝기 흔들림 작게. 먼 평균 = 0.6 / 0.4 섞음
+    if (fcov > 0 || tcov > 0) {   // 층: 틈 유리 -> 핀 (fcov) -> 가로 띠 (tcov)
+      s.base = mix(mix(s.base, finC, fcov), float3(0.45f, 0.50f, 0.52f), tcov); s.rough = mix(s.rough, 0.4f, max(fcov, tcov)); s.metal = 0;
+      if (tcov < 0.5f && fcov > 0.99f && fu < 0.3f) { float fo = fract(x); float e = min(fo, wfin - fo) / wfin; s.n = normalize(s.n + float3(t2.x, 0, t2.y) * (fo < wfin * 0.5f ? -0.25f : 0.25f) * (1 - saturate(e * 6)) * (1 - saturate(fu / 0.3f))); }   // 핀 모서리 둥긂 (가까이만)
     }
   }
   if (m.texBase > 0 && cone >= 0 && m.kind != 7) applyTex(S.texsets[m.texBase - 1], s, cone);   // kind 7 (벽돌 바둑판) 은 절차 벽돌이 결을 맡음: 판 질감 (concrete_slab) 의 판 이음매가 벽돌 위에 가로줄로 덧그려졌음   // cone < 0 = 질감 생략 (잰 평균색 그대로)
