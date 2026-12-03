@@ -1,0 +1,465 @@
+diff --git a/app/shaders/pathtrace.metal b/app/shaders/pathtrace.metal
+index 0b8b841..30f997a 100644
+--- a/app/shaders/pathtrace.metal
++++ b/app/shaders/pathtrace.metal
+@@ -23,6 +23,7 @@ struct Scene {
+   texture2d<float> tintMap;
+   float2 nightWin;   // x = 창 불빛 비율 (0 이면 낮), y = 휘도
+   int season;        // 0 여름, 1 가을
++  uint perf;         // CAU_PERF (시험 깃발)
+ };
+ inline bool U_night_on(const thread Scene &S) { return S.nightWin.x > 0; }
+ inline int U_season(const thread Scene &S) { return S.season; }
+@@ -109,6 +110,7 @@ inline Surf surface(const thread Scene &S, const thread Hit &h, float3 ro, float
+       m.kind = 1;
+     }
+   }
++  if (S.perf & 128u) m.kind = 0;   // 시험: 절차 재질 끔 (비용 재기)
+   float3 col = m.baseColor.rgb;
+   if (m.flags & F_VCOL) col *= unpackCol(a0.col) * w0 + unpackCol(a1.col) * bc.x + unpackCol(a2.col) * bc.y;
+   if ((inst.flags & 2u) && (m.flags & F_LEAF) && U_season(S) > 0) { float3 tc = unpackCol(inst.tint); col = tc * (luminance(col) / max(luminance(tc), 1e-3f)) * 1.6f; }   // 가을 잎색 (밝기 유지, 단풍은 조금 밝음)
+@@ -463,6 +465,7 @@ inline float3 sunRadianceScale(constant Uniforms &U, texture2d<float> T, float3
+ // 그림자 광선: 불투명 (마스크 1) 은 아무 교차나 찾으면 끝 (빠름). 유리 인스턴스 (마스크 2) 만 가장 가까운 교차로 따라가며 프레넬 손실 + 색
+ inline float3 shadowTrans(const thread Scene &S, float3 o, float3 d, float tmax, thread Isect &I, thread Isect &IA) {
+   ray r0(o, d, 0.0f, tmax);
++  if (!(S.perf & 4096u) && IA.intersect(r0, S.accel, M_SHADOW | 0x02u).type == intersection_type::none) return 1;   // 12-03: 불투명 + 유리 / 물을 한 번에 아무 교차로 -> 해 받는 점 (대부분) 은 광선 하나로 끝 (전엔 불투명 any + 유리 nearest 두 번). 결과 같음. 시험 4096 = 옛 방식
+   if (IA.intersect(r0, S.accel, M_SHADOW).type != intersection_type::none) return 0;
+   float3 T = 1;
+   for (int k = 0; k < 4; k++) {
+@@ -509,7 +512,16 @@ inline float3 lampNEE(constant Uniforms &U, const thread Scene &S, const thread
+   return f * tr * L.colRad.rgb * (I / dist2) * U.sunIllum.w / pk;
+ }
+ 
+-kernel void pathTrace(uint2 gid [[thread_position_in_grid]],
++inline float3 hitNg(const thread Scene &S, const thread Hit &h, float3 rd) {
++  InstData inst = S.insts[h.instance_id]; SubMesh sm = S.subs[inst.subBase + h.geometry_id];
++  uint base = sm.indexOffset + h.primitive_id * 3; float4x3 M = h.object_to_world_transform;
++  float3 p0 = M * float4(float3(S.pos[S.indices[base] + sm.vertexBase]), 1), p1 = M * float4(float3(S.pos[S.indices[base + 1] + sm.vertexBase]), 1), p2 = M * float4(float3(S.pos[S.indices[base + 2] + sm.vertexBase]), 1);
++  float3 n = normalize(cross(p1 - p0, p2 - p0)); return dot(n, rd) > 0 ? -n : n;
++}
++// 12-03 나눈 길 (wavefront): 큰 커널 (mode 1) 이 첫 확산 둘째 광선 직전 상태를 적고 끝 -> bounceK (작은 커널) 가 흔한 경우 (확산 면 -> 캐시, 하늘) 를 끝냄,
++//  드문 경우 (유리 / 물 / 정반사 잇기 / 난간) 는 목록에 넣어 큰 커널 (mode 2) 이 같은 상태 (난수 포함) 에서 이어감. 한 커널일 때와 같은 수식 / 같은 난수 순서
++struct PState { float4 ro; float4 rd; half4 thr; half4 P; half4 tr; uint2 misc; };   // 64 B. ro.w lastPdf, rd.w coneW, thr.w spread, P.w pathRough, misc.x 난수, misc.y = b | proxyPass<<8 | prevSpec<<17 | 유효<<31 (물속 길은 안 나눔)
++kernel void pathTrace(uint2 gid0 [[thread_position_in_grid]],
+                       constant Uniforms &U [[buffer(0)]],
+                       instance_acceleration_structure accel [[buffer(1)]],
+                       device const InstData *insts [[buffer(2)]],
+@@ -534,9 +546,18 @@ kernel void pathTrace(uint2 gid [[thread_position_in_grid]],
+                       texture2d<float, access::write> outDiff [[texture(7)]],
+                       texture2d<float, access::write> outSpec [[texture(8)]],
+                       texture2d<float, access::write> outRough [[texture(9)]],
+-                      texture2d<float, access::read_write> accum [[texture(10)]]) {
++                      texture2d<float, access::read_write> accum [[texture(10)]],
++                      device PState *pst [[buffer(12)]], device atomic_uint *slowCount [[buffer(13)]], device const uint *slowList [[buffer(14)]], constant uint &mode [[buffer(15)]]) {
++  uint2 gid = gid0;
+   if (gid.x >= U.size.x || gid.y >= U.size.y) return;
+-  Scene S{accel, insts, subs, mats, indices, pos, attrs, texsets, lamps, classMats, classMap, tintMap, U.night.x > 0 ? float2(U.night.z, U.night.w) : float2(0), int(U.camUp.w)};
++  PState ps;
++  if (mode == 2u) {   // 이어가기: 목록의 화소
++    uint idx = gid.y * U.size.x + gid.x; if (idx >= atomic_load_explicit(slowCount, memory_order_relaxed)) return;
++    uint pk = slowList[idx]; gid = uint2(pk & 0xffffu, pk >> 16); ps = pst[gid.y * U.size.x + gid.x];
++  }
++  if (mode == 1u && gid.x == 0 && gid.y == 0) atomic_store_explicit(slowCount, 0u, memory_order_relaxed);
++  bool deferred = false;
++  Scene S{accel, insts, subs, mats, indices, pos, attrs, texsets, lamps, classMats, classMap, tintMap, U.night.x > 0 ? float2(U.night.z, U.night.w) : float2(0), int(U.camUp.w), (U.flags >> 8)};
+   Rng rng{pcg(gid.x + gid.y * 65536u) ^ pcg(U.frame * 9781u + 1u)};
+   bool accumMode = (U.flags & 1u) != 0;
+   float2 jit = accumMode ? float2(rng.next(), rng.next()) - 0.5f : U.jitter;
+@@ -566,9 +587,21 @@ kernel void pathTrace(uint2 gid [[thread_position_in_grid]],
+   bool prevSpec = true;   // 앞 튐이 정반사 표본 (첫 광선은 참)
+   float pixAngle = 2 * U.camPos.w / float(U.size.y), coneW = 0, spread = pixAngle;   // 광선 원뿔 (질감 mip)   // 경로 거칠기 완화 (확산 튐 뒤 정반사를 무디게: 반딧불 / 실시간 잡음 억제)
+ 
+-  for (int b = 0; b <= maxB; b++) {
+-    ray r(ro, rd, 0.0f, 2e5f);
+-    Hit h = I.intersect(r, accel, (b == 0 || lastDelta || !(U.flags & 4u)) ? M_VIEW : M_INDIRECT);
++  int b0 = 0;
++  if (mode == 2u) {
++    ro = ps.ro.xyz; lastPdf = ps.ro.w; rd = ps.rd.xyz; coneW = ps.rd.w; thr = float3(ps.thr.xyz); spread = float(ps.thr.w); pathRough = float(ps.P.w); rng.s = ps.misc.x;
++    uint f = ps.misc.y; b0 = int(f & 255u); proxyPass = int((f >> 8) & 255u); wIn = false; prevSpec = (f >> 17) & 1u; lastDelta = false; gSet = true;
++  }
++  for (int b = b0; b <= maxB; b++) {
++    bool indRay = !(b == 0 || lastDelta || !(U.flags & 4u));
++    if (mode == 1u && indRay && !wIn) {   // 상태를 적고 끝 (빛 L 과 대기 원근은 아래에서 P / tr 로)
++      deferred = true; ps.ro = float4(ro, lastPdf); ps.rd = float4(rd, coneW); ps.thr = half4(half3(min(thr, 60000.0f)), half(min(spread, 60000.0f))); ps.P.w = half(pathRough);
++      ps.misc = uint2(rng.s, uint(b) | (uint(proxyPass) << 8) | (prevSpec ? 1u << 17 : 0u) | (1u << 31)); break;
++    }
++    if (indRay && ((U.flags >> 8) & 65536u)) break;   // 시험: 둘째 광선 직전 끝
++    ray r(ro, rd, 0.0f, (indRay && ((U.flags >> 8) & 8192u)) ? 300.0f : 2e5f);   // 시험 8192: 확산 둘째 광선 300 m
++    Hit h = I.intersect(r, accel, indRay ? M_INDIRECT : M_VIEW);
++    if (((U.flags >> 8) & 16384u)) { outColor.write(float4(h.distance * 0.01f), gid); return; }   // 시험: 첫 광선만 (같은 커널 = 같은 레지스터 몫)
+     if (wIn) {   // 물속 구간: 투과 exp(-σt d) + 홑산란 (등방, 물 면 조도 E / 4π x 알베도)
+       float dd = h.type == intersection_type::none ? 30.0f : h.distance; float3 st = WSIG_A + WSIG_S, Tr = exp(-st * dd);
+       L += thr * (1 - Tr) * (WSIG_S / st) * wE * (1.0f / (4 * PI)); thr *= Tr;
+@@ -576,7 +609,7 @@ kernel void pathTrace(uint2 gid [[thread_position_in_grid]],
+     if (h.type == intersection_type::none) {
+       if (((U.flags >> 4) & 15u) == 1u || ((U.flags >> 4) & 15u) == 4u || ((U.flags >> 4) & 15u) == 5u || ((U.flags >> 4) & 15u) == 6u || ((U.flags >> 4) & 15u) == 8u) { L = b == 0 && ((U.flags >> 4) & 15u) == 1u ? float3(0, 2, 0) : float3(0); break; }
+       float3 sky = skyRadiance(skyLUT, rd, sunD) * U.sunIllum.rgb;
+-      float4 cl = cloudLayer(U, transLUT, skyLUT, rd, sunD, rng.next(), b == 0 ? 24 : 8); sky = sky * cl.w + cl.rgb * U.sunIllum.rgb;
++      float4 cl = float4(0, 0, 0, 1); if (!(b > 0 && ((U.flags >> 8) & 2048u))) { cl = cloudLayer(U, transLUT, skyLUT, rd, sunD, rng.next(), b == 0 ? 24 : 8); sky = sky * cl.w + cl.rgb * U.sunIllum.rgb; }   // 시험 2048: 둘째 광선 구름 끔
+       sky += float3(0.012f, 0.008f, 0.0055f) * (0.3f + 0.7f * saturate(1 - rd.y)) * U.sunIllum.w;   // 서울 도시 밤하늘 연광 (cd/m2, 어림)
+       if (dot(rd, sunD) > cosSunR) {
+         float w = lastDelta ? 1.0f : powerH(lastPdf, 1.0f / sunOmega);
+@@ -589,8 +622,16 @@ kernel void pathTrace(uint2 gid [[thread_position_in_grid]],
+       break;
+     }
+     coneW += spread * h.distance;
++    if (indRay && ((U.flags >> 8) & 131072u)) { L += thr * float(h.distance > 0) * 0.01f; break; }   // 시험: 둘째 광선 뒤 바로 끝
++    if (indRay && ((U.flags >> 8) & 32768u)) {   // 시험: 확산 둘째 면은 기하 법선 + 재질 평균색으로 캐시만 (surface() 안 부름)
++      InstData qi = S.insts[h.instance_id]; Material qm = S.mats[qi.matBase + S.subs[qi.subBase + h.geometry_id].matSlot];
++      if (!(qm.flags & (F_GLASS | F_WATER | F_PROXY | F_WINDOW))) {
++        float3 n1 = hitNg(S, h, rd), p1 = ro + rd * h.distance; bool fnd; float3 E = cacheQuery(cache, p1, n1, U.camPos.xyz, fnd);
++        L += thr * qm.baseColor.rgb * (1 - qm.metal) * E / PI; break;
++      }
++    }
+     float2 sj = float2(rng.next(), rng.next()); if (!accumMode && !((U.flags >> 8) & 16u)) sj = float2(-1);   // 실시간 = 세계 해시 (CAU_PERF 16 = 옛 방식)
+-    Surf s = surface(S, h, ro, rd, ((U.flags >> 8) & 1u) && b >= 1 && (U.flags & 4u) ? -1.0f : coneW, sj);
++    Surf s = surface(S, h, ro, rd, (((U.flags >> 8) & 1u) && b >= 1 && (U.flags & 4u)) || ((U.flags >> 8) & 256u) ? -1.0f : coneW, sj);   // 시험 256: 질감 끔
+     s.rough = max(s.rough, pathRough); s.coatR = max(s.coatR, pathRough);
+     { uint dbg = (U.flags >> 4) & 15u;   // 측정용 (CAU_DBG)
+       if (dbg == 1u) {   // 갈래 가림판 (CAU_LIN 로 읽음): R 창/유리 8, 수평 2, 수직 0.5 / G 잎 8 / B 해 받음 8 / 하늘 = (0, 2, 0)
+@@ -643,7 +684,7 @@ kernel void pathTrace(uint2 gid [[thread_position_in_grid]],
+     }
+     if (!(s.flags & 0x400u) || b == 0 || lastDelta) { float3 c = thr * s.emis * U.sunIllum.w; if (b > 0) c *= min(1.0f, CLAMP_IND / max(luminance(c), 1e-6f)); L += c; }   // 등 머리는 NEE 가 맡으므로 확산 튐 뒤에는 안 셈 (이중 계산 / 반딧불 방지)
+     float3 po = offsetRay(s.p, s.ng);
+-    bool specHit = prevSpec && ((s.flags & (F_WINDOW | F_COAT)) || s.metal > 0.5f || s.rough < 0.1f);   // 앞 튐이 정반사 표본일 때만 (비용: 확산 광선이 맞은 유리까지 이으면 11764 +3.8 ms)   // 정반사 위주 표면은 캐시 (확산값) 로 끊지 않고 한 번 더 감 (11-18 밤: 금속 세로살에 비친 유리 -> 하늘이 빠져 실시간이 기준의 0.5~0.6)
++    bool specHit = !((U.flags >> 8) & 1024u) && prevSpec && ((s.flags & (F_WINDOW | F_COAT)) || s.metal > 0.5f || s.rough < 0.1f);   // 앞 튐이 정반사 표본일 때만 (비용: 확산 광선이 맞은 유리까지 이으면 11764 +3.8 ms)   // 정반사 위주 표면은 캐시 (확산값) 로 끊지 않고 한 번 더 감 (11-18 밤: 금속 세로살에 비친 유리 -> 하늘이 빠져 실시간이 기준의 0.5~0.6)
+     if ((U.flags & 4u) && b >= 1 && !(specHit && b < maxB && !((U.flags >> 8) & 8u))) {   // 빛 캐시 (해 직접 + 간접 전체 조도): 둘째 표면은 그림자 광선 없이 캐시만. CAU_PERF 8 = 옛 방식
+       bool fnd; float3 E = cacheQuery(cache, s.p, s.ng, U.camPos.xyz, fnd);
+       float3 Eb = E; if (lb.pT > 0 && !((U.flags >> 8) & 4u)) { bool fb; float3 q = cacheQuery(cache, s.p, -s.ng, U.camPos.xyz, fb); if (fb) Eb = q; }   // 잎 투과 = 뒷면 칸 조도 (11-18 밤: 같은 쪽 조도로 세어 해 받는 뒷면 빛이 빠졌음. pano11739 실시간 / 256 spp 기준 수관 0.69 -> 0.76, 바닥 0.995 그대로)
+@@ -657,7 +698,7 @@ kernel void pathTrace(uint2 gid [[thread_position_in_grid]],
+       float3 Ld = normalize(t * (st * cos(ph)) + bb * (st * sin(ph)) + sunD * ct);
+       float3 f = evalBRDF(s, lb, v, Ld);
+       if (any(f > 0)) {
+-        float3 tr = shadowTrans(S, dot(Ld, s.ng) > 0 ? po : offsetRay(s.p, -s.ng), Ld, 2e5f, IS, IA);
++        float3 tr = (S.perf & 32u) ? float3(1) : shadowTrans(S, dot(Ld, s.ng) > 0 ? po : offsetRay(s.p, -s.ng), Ld, 2e5f, IS, IA);   // 시험 32: 그림자 광선 끔
+         if (any(tr > 0)) { float pl = 1.0f / sunOmega, pb = pdfBRDF(s, lb, v, Ld); float3 c = thr * f * tr * sunL * cloudShadow(U, s.p, sunD) * (powerH(pl, pb) / pl); if (b > 0) c *= min(1.0f, CLAMP_IND / max(luminance(c), 1e-6f)); L += c; }
+       }
+     }
+@@ -685,23 +726,27 @@ kernel void pathTrace(uint2 gid [[thread_position_in_grid]],
+   }
+ 
+   // 대기 원근 (첫 구간만). 하늘은 LUT 에 이미 들어 있음
+-  if (U.params.z > 0 && primT > 0) {
++  float3 aTr = 1;
++  if (U.params.z > 0 && primT > 0 && !((U.flags >> 8) & 512u)) {   // 시험 512: 대기 원근 끔
+     float tkm = primT * 1e-3f; float3 o = float3(0, AP.Rg + U.atmo.z, 0), tr;
+     float3 ins = integrateScatter(AP, transLUT, msLUT, o, primDir, tkm, sunD, 8, tr) * U.sunIllum.rgb;
+     // 첫 표면의 빛만 투과로 줄이면 좋지만 경로 전체가 한 덩이라 전체에 적용 (첫 구간이 지배적)
+-    L = L * tr + ins;
++    L = L * tr + ins; aTr = tr;
+   }
++  if (mode == 2u) L = float3(ps.P.xyz) + L * float3(ps.tr.xyz);   // 이어가기: 앞 몫 + 이어간 빛 x 대기 투과
++  if (mode == 1u) { if (deferred) { ps.P.xyz = half3(min(L, 60000.0f)); ps.tr = half4(half3(aTr), 0); pst[gid.y * U.size.x + gid.x] = ps; } else pst[gid.y * U.size.x + gid.x].misc = uint2(0); }
+   L = min(L, float3(64.0f));   // 반딧불 자르기 (사전 노출 값 기준)
+   if (any(isnan(L)) || any(isinf(L))) L = 0;
+ 
+-  if (accumMode) {
++  if (deferred) { /* 색은 bounceK / mode 2 가 씀 */ }
++  else if (accumMode) {
+     float4 prev = U.accumIndex == 0 ? float4(0) : accum.read(gid);
+     float4 acc = prev + float4(L, 1); accum.write(acc, gid);
+     outColor.write(float4(acc.rgb / acc.w, 1), gid);
+   } else {
+     outColor.write(float4(L, 1), gid);
+   }
+-  if (U.flags & 2u) {
++  if ((U.flags & 2u) && mode != 2u) {
+     float4 cc = U.viewProj * float4(gP, 1), pc = U.prevViewProj * float4(gP, 1);
+     if (!gSet) { cc = U.viewProj * float4(rd * 1e5f + U.camPos.xyz, 1); pc = U.prevViewProj * float4(rd * 1e5f + U.camPos.xyz, 1); }
+     float2 cu = cc.xy / cc.w, pu = pc.xy / pc.w;
+@@ -733,7 +778,7 @@ kernel void cacheUpdate(uint2 gid [[thread_position_in_grid]], constant Uniforms
+                         texture2d<float> transLUT [[texture(0)]], texture2d<float> msLUT [[texture(1)]], texture2d<float> skyLUT [[texture(2)]],
+                         texture2d<uint> classMap [[texture(11)]], texture2d<float> tintMap [[texture(12)]], device const Lamp *lamps [[buffer(11)]]) {
+   uint2 tiles = (U.size + 3u) / 4u; if (gid.x >= tiles.x || gid.y >= tiles.y) return;
+-  Scene S{accel, insts, subs, mats, indices, pos, attrs, texsets, lamps, classMats, classMap, tintMap, U.night.x > 0 ? float2(U.night.z, U.night.w) : float2(0), int(U.camUp.w)};
++  Scene S{accel, insts, subs, mats, indices, pos, attrs, texsets, lamps, classMats, classMap, tintMap, U.night.x > 0 ? float2(U.night.z, U.night.w) : float2(0), int(U.camUp.w), (U.flags >> 8)};
+   Rng rng{pcg(gid.x * 9176u + gid.y * 65537u) ^ pcg(U.frame * 7919u + 3u)};
+   uint2 px = min(gid * 4u + uint2(rng.next() * 4, rng.next() * 4), U.size - 1u);
+   float2 ndc = ((float2(px) + 0.5f) / float2(U.size)) * 2 - 1; ndc.y = -ndc.y;
+@@ -792,3 +837,110 @@ kernel void illuminant(constant Uniforms &U [[buffer(0)]], device float4 *out [[
+   E += sky / 64.0f * PI * U.sunIllum.rgb;
+   out[0] = float4(E, 1);
+ }
++
++// 12-03 시험: 첫 광선만 하는 작은 커널 (큰 커널과 레지스터 몫 비교)
++kernel void primOnly(uint2 gid [[thread_position_in_grid]], constant Uniforms &U [[buffer(0)]], instance_acceleration_structure accel [[buffer(1)]], texture2d<float, access::write> outColor [[texture(3)]]) {
++  if (gid.x >= U.size.x || gid.y >= U.size.y) return;
++  float2 ndc = ((float2(gid) + 0.5f + U.jitter) / float2(U.size)) * 2 - 1; ndc.y = -ndc.y;
++  float3 rd = normalize(U.camFwd.xyz + U.camRight.xyz * (ndc.x * U.camPos.w * U.camRight.w) + U.camUp.xyz * (ndc.y * U.camPos.w));
++  Isect I; I.assume_geometry_type(geometry_type::triangle); I.force_opacity(forced_opacity::opaque); I.accept_any_intersection(false);
++  Hit h = I.intersect(ray(U.camPos.xyz, rd, 0.0f, 2e5f), accel, M_VIEW);
++  outColor.write(float4(h.distance * 0.01f), gid);
++}
++
++// 시험: 첫 광선 + 확산 둘째 광선 + 캐시 읽기만 (작은 커널)
++kernel void indOnly(uint2 gid [[thread_position_in_grid]], constant Uniforms &U [[buffer(0)]], instance_acceleration_structure accel [[buffer(1)]],
++                    device const InstData *insts [[buffer(2)]], device const SubMesh *subs [[buffer(3)]], device const Material *mats [[buffer(4)]],
++                    device const uint *indices [[buffer(5)]], device const packed_float3 *pos [[buffer(6)]], device CacheEntry *cache [[buffer(10)]], texture2d<float, access::write> outColor [[texture(3)]]) {
++  if (gid.x >= U.size.x || gid.y >= U.size.y) return;
++  Scene S; S.accel = accel; S.insts = insts; S.subs = subs; S.mats = mats; S.indices = indices; S.pos = pos;
++  Rng rng{pcg(gid.x + gid.y * 65536u) ^ pcg(U.frame * 9781u + 1u)};
++  float2 ndc = ((float2(gid) + 0.5f + U.jitter) / float2(U.size)) * 2 - 1; ndc.y = -ndc.y;
++  float3 rd = normalize(U.camFwd.xyz + U.camRight.xyz * (ndc.x * U.camPos.w * U.camRight.w) + U.camUp.xyz * (ndc.y * U.camPos.w));
++  Isect I; I.assume_geometry_type(geometry_type::triangle); I.force_opacity(forced_opacity::opaque); I.accept_any_intersection(false);
++  Hit h = I.intersect(ray(U.camPos.xyz, rd, 0.0f, 2e5f), accel, M_VIEW);
++  if (h.type == intersection_type::none) { outColor.write(0, gid); return; }
++  float3 p = U.camPos.xyz + rd * h.distance, n = hitNg(S, h, rd);
++  float3 T, B; basis(n, T, B); float2 u = float2(rng.next(), rng.next()); float rr = sqrt(u.x), ph = 2 * PI * u.y;
++  float3 d = normalize(T * (rr * cos(ph)) + B * (rr * sin(ph)) + n * sqrt(max(0.0f, 1 - u.x)));
++  Hit h2 = I.intersect(ray(offsetRay(p, n), d, 0.0f, 2e5f), accel, M_INDIRECT);
++  float3 E = 0;
++  if (h2.type != intersection_type::none) { float3 p2 = offsetRay(p, n) + d * h2.distance; bool f; E = cacheQuery(cache, p2, hitNg(S, h2, d), U.camPos.xyz, f); }
++  outColor.write(float4(E, 1), gid);
++}
++
++// 12-03 나눈 길 둘째 단: 상태를 읽어 확산 둘째 광선. 흔한 경우는 여기서 끝, 드문 경우는 목록으로 (큰 커널 mode 2 가 같은 상태에서 다시)
++kernel void bounceK(uint2 gid [[thread_position_in_grid]], constant Uniforms &U [[buffer(0)]], instance_acceleration_structure accel [[buffer(1)]],
++                    device const InstData *insts [[buffer(2)]], device const SubMesh *subs [[buffer(3)]], device const Material *mats [[buffer(4)]],
++                    device const uint *indices [[buffer(5)]], device const packed_float3 *pos [[buffer(6)]], device const VAttr *attrs [[buffer(7)]],
++                    device const TexSet *texsets [[buffer(8)]], device const Material *classMats [[buffer(9)]], device CacheEntry *cache [[buffer(10)]],
++                    device const Lamp *lamps [[buffer(11)]], device const PState *pst [[buffer(12)]], device atomic_uint *slowCount [[buffer(13)]], device uint *slowList [[buffer(14)]],
++                    texture2d<float> transLUT [[texture(0)]], texture2d<float> msLUT [[texture(1)]], texture2d<float> skyLUT [[texture(2)]],
++                    texture2d<float, access::write> outColor [[texture(3)]], texture2d<uint> classMap [[texture(11)]], texture2d<float> tintMap [[texture(12)]]) {
++  if (gid.x >= U.size.x || gid.y >= U.size.y) return;
++  uint f = pst[gid.y * U.size.x + gid.x].misc.y; if (!(f >> 31)) return;
++  PState ps = pst[gid.y * U.size.x + gid.x];
++  Scene S{accel, insts, subs, mats, indices, pos, attrs, texsets, lamps, classMats, classMap, tintMap, U.night.x > 0 ? float2(U.night.z, U.night.w) : float2(0), int(U.camUp.w), (U.flags >> 8)};
++  Rng rng{ps.misc.x};
++  float3 ro = ps.ro.xyz, rd = ps.rd.xyz, thr = float3(ps.thr.xyz); float lastPdf = ps.ro.w, coneW = ps.rd.w, spread = float(ps.thr.w), pathRough = float(ps.P.w);
++  int b = int(f & 255u), proxyPass = int((f >> 8) & 255u); bool prevSpec = (f >> 17) & 1u;
++  int maxB = int(U.params.y);
++  float3 sunD = U.sunDir.xyz; float cosSunR = cos(U.sunDir.w); float sunOmega = 2 * PI * (1 - cosSunR);
++  float3 sunE = sunRadianceScale(U, transLUT, sunD); float3 sunL = sunE / sunOmega;
++  const float CLAMP_IND = ((U.flags >> 8) & 16u) ? 1e9f : 12.0f;
++  Isect I; I.assume_geometry_type(geometry_type::triangle); I.force_opacity(forced_opacity::opaque); I.accept_any_intersection(false);
++  float3 L = 0; bool slow = false;
++  for (int guard = 0; guard < 4; guard++) {   // 대용 수관 통과 (proxyPass < 2) 만 되풀이
++    Hit h = I.intersect(ray(ro, rd, 0.0f, ((U.flags >> 8) & 8192u) ? 300.0f : 2e5f), accel, M_INDIRECT);
++    if (h.type == intersection_type::none) {
++      uint dbg = (U.flags >> 4) & 15u;
++      if (dbg == 1u || dbg == 4u || dbg == 5u || dbg == 6u || dbg == 8u) { L = 0; break; }
++      float3 sky = skyRadiance(skyLUT, rd, sunD) * U.sunIllum.rgb;
++      float4 cl = float4(0, 0, 0, 1); if (!((U.flags >> 8) & 2048u)) { cl = cloudLayer(U, transLUT, skyLUT, rd, sunD, rng.next(), 8); sky = sky * cl.w + cl.rgb * U.sunIllum.rgb; }
++      sky += float3(0.012f, 0.008f, 0.0055f) * (0.3f + 0.7f * saturate(1 - rd.y)) * U.sunIllum.w;
++      if (dot(rd, sunD) > cosSunR) {
++        float w = powerH(lastPdf, 1.0f / sunOmega);
++        float mu = sqrt(saturate(1 - pow(acos(saturate(dot(rd, sunD))) / U.sunDir.w, 2.0f)));
++        float3 limb = pow(float3(mu), float3(0.48f, 0.41f, 0.32f)) * 1.17f;
++        sky += sunL * limb * w * cl.w;
++      }
++      float3 c = thr * sky; if (b > 1) c *= min(1.0f, CLAMP_IND / max(luminance(c), 1e-6f)); L += c;
++      break;
++    }
++    coneW += spread * h.distance;
++    if ((U.flags >> 8) & 32768u) {   // 시험: 가벼운 둘째 면 (기하 법선 + 재질 평균색)
++      InstData qi = S.insts[h.instance_id]; Material qm = S.mats[qi.matBase + S.subs[qi.subBase + h.geometry_id].matSlot];
++      if (!(qm.flags & (F_GLASS | F_WATER | F_PROXY | F_WINDOW | F_COAT | F_LEAF | F_TERRAIN)) && qm.metal < 0.5f) {
++        float3 n1 = hitNg(S, h, rd), p1 = ro + rd * h.distance; bool fnd; float3 E = cacheQuery(cache, p1, n1, U.camPos.xyz, fnd);
++        L += thr * qm.baseColor.rgb * E / PI; break;
++      }
++    }
++    float2 sj = float2(rng.next(), rng.next()); if (!((U.flags >> 8) & 16u)) sj = float2(-1);
++    Surf s = surface(S, h, ro, rd, ((U.flags >> 8) & 1u) || ((U.flags >> 8) & 256u) ? -1.0f : coneW, sj);
++    s.rough = max(s.rough, pathRough); s.coatR = max(s.coatR, pathRough);
++    float3 v = -rd;
++    if ((s.flags & F_PROXY) && proxyPass < 2) {
++      if (rng.next() >= proxyBlock(S, h, rd, S.mats[S.insts[h.instance_id].matBase + S.subs[S.insts[h.instance_id].subBase + h.geometry_id].matSlot])) { proxyPass++; ro = s.p + rd * 0.02f; continue; }
++    }
++    if ((s.kind == 11 && (s.flags & F_GLASS)) || (s.flags & (F_WATER | F_GLASS))) { slow = true; break; }
++    float NoV = max(dot(s.n, v), 1e-4f);
++    Lobe lb = lobe(s, NoV);
++    if (!(s.flags & 0x400u)) { float3 c = thr * s.emis * U.sunIllum.w; c *= min(1.0f, CLAMP_IND / max(luminance(c), 1e-6f)); L += c; }
++    bool specHit = !((U.flags >> 8) & 1024u) && prevSpec && ((s.flags & (F_WINDOW | F_COAT)) || s.metal > 0.5f || s.rough < 0.1f);
++    if (specHit && b < maxB && !((U.flags >> 8) & 8u)) { slow = true; break; }
++    bool fnd; float3 E = cacheQuery(cache, s.p, s.ng, U.camPos.xyz, fnd);
++    float3 Eb = E; if (lb.pT > 0 && !((U.flags >> 8) & 4u)) { bool fb; float3 q = cacheQuery(cache, s.p, -s.ng, U.camPos.xyz, fb); if (fb) Eb = q; }
++    L += thr * (lb.diff * E + lb.trans * Eb) * (1 - F_Schlick(lb.f0, NoV)) / PI;
++    break;
++  }
++  if (slow) { uint k = atomic_fetch_add_explicit(slowCount, 1u, memory_order_relaxed); slowList[k] = gid.x | (gid.y << 16); return; }
++  L = float3(ps.P.xyz) + L * float3(ps.tr.xyz);
++  L = min(L, float3(64.0f)); if (any(isnan(L)) || any(isinf(L))) L = 0;
++  outColor.write(float4(L, 1), gid);
++}
++
++// 나눈 길: 드문 화소 수 -> 이어가기 디스패치 크기 (8x8 묶음, 줄 = 렌더 폭)
++kernel void slowArgs(device const uint *cnt [[buffer(0)]], device uint *args [[buffer(1)]], constant Uniforms &U [[buffer(2)]], uint i [[thread_position_in_grid]]) {
++  if (i > 0) return; uint rows = (cnt[0] + U.size.x - 1) / U.size.x;
++  args[0] = (U.size.x + 7) / 8; args[1] = max((rows + 7) / 8, 1u); args[2] = 1;
++}
+diff --git a/app/src/Renderer.swift b/app/src/Renderer.swift
+index a1d84a7..fe7bf39 100644
+--- a/app/src/Renderer.swift
++++ b/app/src/Renderer.swift
+@@ -46,6 +46,10 @@ final class Renderer {
+   var forceNight: Int = -1   // -1 자동 (해 고도 < 1°), 0 끔, 1 켬
+   var lib: MTLLibrary!
+   var psoTrace, psoTrans, psoMS, psoSky, psoPresent, psoProbe, psoMeter, psoCacheUpd, psoCacheRes, psoIll: MTLComputePipelineState!
++  var psoPrim, psoBounce: MTLComputePipelineState!
++  var pstBuf, slowCountBuf, slowListBuf, slowArgsBuf: MTLBuffer!
++  var psoSlowArgs: MTLComputePipelineState!
++  var split = ProcessInfo.processInfo.environment["CAU_SPLIT"] != "0"   // 12-03 나눈 길 (큰 커널 -> bounceK -> 드문 화소만 큰 커널 이어가기). CAU_SPLIT=0 = 옛 한 커널
+   var illBuf: MTLBuffer!
+   var cacheBuf: MTLBuffer!
+   var useCache = true
+@@ -72,6 +76,9 @@ final class Renderer {
+   var realtimeBounces: Float = 2   // 실시간: 2 튐 + 노이즈 제거, 정지 누적: maxBounces
+   var useDenoiser = true
+   var lastSunKey = ""
++  var profSplit = false   // 12-03 시험: 캐시 / 경로 추적 / 노이즈 제거를 따로 commit 해서 GPU 시간을 나눠 잼 (rtcap --prof 1)
++  var profT = [Double](repeating: 0, count: 3)
++  var slowSeen: UInt32 = 0
+   var sunInfo = (alt: 0.0, az: 0.0)
+ 
+   init(device: MTLDevice, queue: MTLCommandQueue, world: World, shaderDir: URL) throws {
+@@ -93,13 +100,13 @@ final class Renderer {
+     let t0 = Date()
+     lib = try device.makeLibrary(source: src, options: opt)
+     func pso(_ n: String) throws -> MTLComputePipelineState { try device.makeComputePipelineState(function: lib.makeFunction(name: n)!) }
+-    psoTrace = try pso("pathTrace"); psoTrans = try pso("atmoTransmittance"); psoMS = try pso("atmoMultiScatter"); psoSky = try pso("atmoSkyView"); psoPresent = try pso("present"); psoProbe = try pso("probe"); psoMeter = try pso("meter"); psoCacheUpd = try pso("cacheUpdate"); psoCacheRes = try pso("cacheResolve"); psoIll = try pso("illuminant")
++    psoTrace = try pso("pathTrace"); psoTrans = try pso("atmoTransmittance"); psoMS = try pso("atmoMultiScatter"); psoSky = try pso("atmoSkyView"); psoPresent = try pso("present"); psoProbe = try pso("probe"); psoMeter = try pso("meter"); psoCacheUpd = try pso("cacheUpdate"); psoCacheRes = try pso("cacheResolve"); psoIll = try pso("illuminant"); psoBounce = try pso("bounceK"); psoSlowArgs = try pso("slowArgs"); psoPrim = try pso(ProcessInfo.processInfo.environment["CAU_PRIMK2"] == "1" ? "indOnly" : "primOnly")
+     illBuf = device.makeBuffer(length: 16, options: .storageModeShared)
+     cacheBuf = device.makeBuffer(length: (1 << 22) * 24, options: .storageModePrivate)
+     do { let cb = queue.makeCommandBuffer()!, bl = cb.makeBlitCommandEncoder()!; bl.fill(buffer: cacheBuf, range: 0..<cacheBuf.length, value: 0); bl.endEncoding(); cb.commit(); cb.waitUntilCompleted() }
+     let rd = MTLRenderPipelineDescriptor(); rd.vertexFunction = lib.makeFunction(name: "fsTri"); rd.fragmentFunction = lib.makeFunction(name: "depthCopy"); rd.depthAttachmentPixelFormat = .depth32Float
+     depthPSO = try device.makeRenderPipelineState(descriptor: rd)
+-    log(String(format: "셰이더 컴파일 %.1f s", Date().timeIntervalSince(t0)))
++    log(String(format: "셰이더 컴파일 %.1f s", Date().timeIntervalSince(t0))); log("스레드 한도 (레지스터 압박 지표): 경로 추적 \(psoTrace.maxTotalThreadsPerThreadgroup), 캐시 갱신 \(psoCacheUpd.maxTotalThreadsPerThreadgroup), SIMD \(psoTrace.threadExecutionWidth)")
+     func lut(_ w: Int, _ h: Int) -> MTLTexture { let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba16Float, width: w, height: h, mipmapped: false); d.usage = [.shaderRead, .shaderWrite]; d.storageMode = .private; return device.makeTexture(descriptor: d)! }
+     transLUT = lut(256, 64); msLUT = lut(32, 32); skyLUT = lut(192, 108)
+   }
+@@ -124,6 +131,10 @@ final class Renderer {
+       denoiser = d.makeTemporalDenoisedScaler(device: device)
+       if denoiser == nil { log("MetalFX 노이즈 제거기 만들기 실패 → 누적만") }
+     }
++    pstBuf = device.makeBuffer(length: render.x * render.y * 64, options: .storageModePrivate)
++    if slowArgsBuf == nil { slowArgsBuf = device.makeBuffer(length: 16, options: .storageModePrivate) }
++    slowListBuf = device.makeBuffer(length: render.x * render.y * 4, options: .storageModePrivate)
++    if slowCountBuf == nil { slowCountBuf = device.makeBuffer(length: 16, options: .storageModeShared) }
+     meterGroups = ((render.x + 15) / 16) * ((render.y + 15) / 16)
+     meterBuf = device.makeBuffer(length: meterGroups * 8, options: .storageModeShared)
+     resetHistory = true; accumN = 0
+@@ -159,6 +170,25 @@ final class Renderer {
+     resetHistory = true; accumN = 0
+   }
+ 
++  func bindTrace(_ enc: MTLComputeCommandEncoder) {
++    enc.setComputePipelineState(psoTrace)
++    enc.setBytes(&U, length: MemoryLayout<Uniforms>.stride, index: 0)
++    enc.setAccelerationStructure(world.tlas, bufferIndex: 1)
++    enc.useHeap(world.heap)
++    enc.setBuffer(world.instBuf, offset: 0, index: 2); enc.setBuffer(world.subBuf, offset: 0, index: 3); enc.setBuffer(world.matBuf, offset: 0, index: 4)
++    enc.setBuffer(world.idxBuf, offset: 0, index: 5); enc.setBuffer(world.posBuf, offset: 0, index: 6); enc.setBuffer(world.attrBuf, offset: 0, index: 7)
++    if let tl = texLib, let b = tl.buf { enc.setBuffer(b, offset: 0, index: 8); enc.useResources(tl.textures, usage: .read) } else { enc.setBuffer(world.matBuf, offset: 0, index: 8) }
++    let texs: [MTLTexture] = [transLUT, msLUT, skyLUT, color, depthR, motion, normal, diff, spec, rough, accum]
++    for (i, t) in texs.enumerated() { enc.setTexture(t, index: i) }
++    enc.setTexture(classMap ?? transLUT, index: 11)
++    enc.setTexture(tintMap ?? transLUT, index: 12)
++    enc.setBuffer(classMats ?? world.matBuf, offset: 0, index: 9)
++    enc.setBuffer(cacheBuf, offset: 0, index: 10)
++    enc.setBuffer(lampBuf ?? world.matBuf, offset: 0, index: 11)
++    enc.setBuffer(pstBuf, offset: 0, index: 12); enc.setBuffer(slowCountBuf, offset: 0, index: 13); enc.setBuffer(slowListBuf, offset: 0, index: 14)
++    var m: UInt32 = 0; enc.setBytes(&m, length: 4, index: 15)
++  }
++
+   // 한 프레임: accumulate = 정지 / 촬영 누적 (노이즈 제거 없음)
+   func encodeFrame(_ cb: MTLCommandBuffer, cam: Camera, accumulate: Bool) {
+     let aspect = Float(renderSize.x) / Float(renderSize.y)
+@@ -176,35 +206,44 @@ final class Renderer {
+     U.flags = (accumulate ? 1 : 0) | ((!accumulate && denoiser != nil) ? 2 : 0) | (cacheOn ? 4 : 0) | (Renderer.dbg << 4) | (Renderer.perf << 8)   // CAU_DBG: 1 유리 / 창 가림판, 2 창 반사만, 3 창 실내만 (측정용)
+     U.params.y = accumulate ? maxBounces : min(maxBounces, realtimeBounces)
+     U.instanceCount = UInt32(world.instanceCount)
+-    let enc = cb.makeComputeCommandEncoder()!
++    var cbT = cb
++    if profSplit { cbT = queue.makeCommandBuffer()! }
++    let enc = cbT.makeComputeCommandEncoder()!
+     if cacheOn {   // 캐시 정리 → 갱신 → 본 렌더 (같은 인코더, 순서대로)
+       var fr = frame
+       enc.setComputePipelineState(psoCacheRes); enc.setBuffer(cacheBuf, offset: 0, index: 0); enc.setBytes(&fr, length: 4, index: 1)
+       enc.dispatchThreads(MTLSize(width: 1 << 20, height: 1, depth: 1), threadsPerThreadgroup: MTLSize(width: 256, height: 1, depth: 1))
+       enc.memoryBarrier(scope: .buffers)
+     }
+-    enc.setComputePipelineState(psoTrace)
+-    enc.setBytes(&U, length: MemoryLayout<Uniforms>.stride, index: 0)
+-    enc.setAccelerationStructure(world.tlas, bufferIndex: 1)
+-    enc.useHeap(world.heap)
+-    enc.setBuffer(world.instBuf, offset: 0, index: 2); enc.setBuffer(world.subBuf, offset: 0, index: 3); enc.setBuffer(world.matBuf, offset: 0, index: 4)
+-    enc.setBuffer(world.idxBuf, offset: 0, index: 5); enc.setBuffer(world.posBuf, offset: 0, index: 6); enc.setBuffer(world.attrBuf, offset: 0, index: 7)
+-    if let tl = texLib, let b = tl.buf { enc.setBuffer(b, offset: 0, index: 8); enc.useResources(tl.textures, usage: .read) } else { enc.setBuffer(world.matBuf, offset: 0, index: 8) }
+-    let texs: [MTLTexture] = [transLUT, msLUT, skyLUT, color, depthR, motion, normal, diff, spec, rough, accum]
+-    for (i, t) in texs.enumerated() { enc.setTexture(t, index: i) }
+-    enc.setTexture(classMap ?? transLUT, index: 11)
+-    enc.setTexture(tintMap ?? transLUT, index: 12)
+-    enc.setBuffer(classMats ?? world.matBuf, offset: 0, index: 9)
+-    enc.setBuffer(cacheBuf, offset: 0, index: 10)
+-    enc.setBuffer(lampBuf ?? world.matBuf, offset: 0, index: 11)
++    bindTrace(enc)
+     if cacheOn && (Renderer.perf & 2) == 0 {
+       enc.setComputePipelineState(psoCacheUpd)
+       enc.dispatchThreads(MTLSize(width: (renderSize.x + 3) / 4, height: (renderSize.y + 3) / 4, depth: 1), threadsPerThreadgroup: MTLSize(width: 8, height: 8, depth: 1))
+       enc.memoryBarrier(scope: .buffers)
+       enc.setComputePipelineState(psoTrace)
+     }
+-    enc.dispatchThreads(MTLSize(width: renderSize.x, height: renderSize.y, depth: 1), threadsPerThreadgroup: MTLSize(width: 8, height: 8, depth: 1))
+-    enc.endEncoding()
++    var enc2 = enc
++    if profSplit { enc.endEncoding(); cbT.commit(); cbT.waitUntilCompleted(); profT[0] = cbT.gpuEndTime - cbT.gpuStartTime; cbT = queue.makeCommandBuffer()!; enc2 = cbT.makeComputeCommandEncoder()!; bindTrace(enc2) }
++    let tgs = (ProcessInfo.processInfo.environment["CAU_TG"] ?? "8x8").split(separator: "x").map { Int($0)! }
++    let grid = MTLSize(width: renderSize.x, height: renderSize.y, depth: 1), tg = MTLSize(width: tgs[0], height: tgs[1], depth: 1)
++    if cacheOn && split {   // 나눈 길: 큰 커널 (상태 적기) -> bounceK -> 드문 화소 이어가기
++      var m: UInt32 = 1; enc2.setBytes(&m, length: 4, index: 15); enc2.dispatchThreads(grid, threadsPerThreadgroup: tg)
++      enc2.memoryBarrier(scope: [.buffers, .textures])
++      let st = Int(ProcessInfo.processInfo.environment["CAU_SPLITSTAGE"] ?? "3")!   // 시험: 1 = 큰 커널만, 2 = + bounceK
++      if st >= 2 { enc2.setComputePipelineState(psoBounce); enc2.dispatchThreads(grid, threadsPerThreadgroup: tg) }
++      enc2.memoryBarrier(scope: [.buffers, .textures])
++      if st >= 3 {
++        enc2.setComputePipelineState(psoSlowArgs); enc2.setBuffer(slowCountBuf, offset: 0, index: 0); enc2.setBuffer(slowArgsBuf, offset: 0, index: 1); enc2.setBytes(&U, length: MemoryLayout<Uniforms>.stride, index: 2)
++        enc2.dispatchThreads(MTLSize(width: 1, height: 1, depth: 1), threadsPerThreadgroup: MTLSize(width: 1, height: 1, depth: 1))
++        enc2.memoryBarrier(scope: .buffers)
++        bindTrace(enc2); m = 2; enc2.setBytes(&m, length: 4, index: 15)
++        enc2.dispatchThreadgroups(indirectBuffer: slowArgsBuf, indirectBufferOffset: 0, threadsPerThreadgroup: tg)
++      }
++    } else { enc2.dispatchThreads(grid, threadsPerThreadgroup: tg) }
++    enc2.endEncoding()
++    if profSplit { cbT.commit(); cbT.waitUntilCompleted(); profT[1] = cbT.gpuEndTime - cbT.gpuStartTime; slowSeen = slowCountBuf.contents().load(as: UInt32.self)
++      if ProcessInfo.processInfo.environment["CAU_PRIMK"] == "1" { let c3 = queue.makeCommandBuffer()!, e3 = c3.makeComputeCommandEncoder()!; bindTrace(e3); e3.setComputePipelineState(psoPrim)
++        e3.dispatchThreads(MTLSize(width: renderSize.x, height: renderSize.y, depth: 1), threadsPerThreadgroup: MTLSize(width: 8, height: 8, depth: 1)); e3.endEncoding(); c3.commit(); c3.waitUntilCompleted(); profT[2] = c3.gpuEndTime - c3.gpuStartTime } }
+     if accumulate { accumN += 1 }
+     if !accumulate, let dn = denoiser {
+       // 깊이: r32f → depth32Float (전체 화면 삼각형)
+diff --git a/app/src/main.swift b/app/src/main.swift
+index f80dccb..efca7f5 100644
+--- a/app/src/main.swift
++++ b/app/src/main.swift
+@@ -170,6 +170,15 @@ if mode == "rtcap" {
+     R.resetHistory = true
+   }
+   var gt = [Double]()
++  R.profSplit = arg("prof") == "1"; var pc = [Double](), pt = [Double](), pk = [Double]()
++  if arg("pipe") == "1" {   // 게임처럼 기다리지 않고 이어 그림 (2 장까지 겹침): GPU 가 쉬며 클럭을 낮추는지 확인
++    let sem = DispatchSemaphore(value: 2); let lock = NSLock(); var ts = [Double](); let t0 = Date()
++    for i in 0..<n { sem.wait(); cam.yaw += yr / 60; let cb = queue.makeCommandBuffer()!; R.encodeFrame(cb, cam: cam, accumulate: false); R.encodePresent(cb, src: R.displaySource, dst: ldr)
++      cb.addCompletedHandler { c in lock.lock(); if i >= 8 { ts.append(c.gpuEndTime - c.gpuStartTime) }; lock.unlock(); sem.signal() }; cb.commit() }
++    for _ in 0..<2 { sem.wait() }
++    ts.sort(); log(String(format: "이어 그림: GPU 가운데 %.2f ms (p90 %.2f), 벽시계 %.2f ms/장", ts[ts.count / 2] * 1000, ts[ts.count * 9 / 10] * 1000, Date().timeIntervalSince(t0) * 1000 / Double(n)))
++    exit(0)
++  }
+   // --stillafter K: K 장 뒤 카메라 멈춤 -> 게임과 같게 36 장 (0.6 초) 노이즈 제거를 잇고 그 뒤 누적. --stillsave a,b 장은 새 방식 (노이즈 제거 화면 + 누적 128 -> 512 섞기) / 옛 방식 (누적 날것) 을 둘 다 저장
+   let still = Int(arg("stillafter") ?? "-1")!, ss = Set((arg("stillsave") ?? "").split(separator: ",").compactMap { Int($0) })
+   let ldr2 = device.makeTexture(descriptor: d)!
+@@ -187,10 +196,13 @@ if mode == "rtcap" {
+     } else { R.encodePresent(cb, src: R.displaySource, dst: ldr); if ss.contains(i) { R.encodePresent(cb, src: R.displaySource, dst: ldr2) } }
+     if ss.contains(i) { cb.commit(); cb.waitUntilCompleted(); savePNG(ldr, outdir + String(format: "/new_%04d.png", i)); savePNG(ldr2, outdir + String(format: "/old_%04d.png", i)); continue }
+     cb.commit(); cb.waitUntilCompleted()
+-    if i >= 8 { gt.append(cb.gpuEndTime - cb.gpuStartTime) }
++    if i >= 8 { gt.append(cb.gpuEndTime - cb.gpuStartTime); pc.append(R.profT[0]); pt.append(R.profT[1]); pk.append(R.profT[2]) }
+     if ns > 0 && i >= n - ns { savePNG(ldr, outdir + String(format: "/f%03d.png", i)) }
+   }
+-  gt.sort()
++  gt.sort(); pc.sort(); pt.sort(); pk.sort()
++  if R.profSplit { log("드문 화소 (마지막 장): \(R.slowSeen) / \(R.renderSize.x * R.renderSize.y)") }
++  if R.profSplit && pk.last! > 0 { log(String(format: "작은 첫 광선 커널: %.2f ms", pk[pk.count / 2] * 1000)) }
++  if R.profSplit { log(String(format: "나눠 잼 (가운데): 캐시 정리 + 갱신 %.2f ms, 경로 추적 %.2f ms, 노이즈 제거 + 출력 %.2f ms", pc[pc.count / 2] * 1000, pt[pt.count / 2] * 1000, gt[gt.count / 2] * 1000)) }
+   log(String(format: "실시간 %dx%d -> 출력 %dx%d, GPU 가운데 %.2f ms (p90 %.2f), %d 장, 회전 %.1f 도/초", rs.x, rs.y, out.x, out.y, gt[gt.count / 2] * 1000, gt[gt.count * 9 / 10] * 1000, n, yr * 180 / .pi))
+   exit(0)
+ }

@@ -5,6 +5,7 @@
 import Foundation
 import AppKit
 import Metal
+import MetalFX
 import ImageIO
 import UniformTypeIdentifiers
 import simd
@@ -170,6 +171,43 @@ if mode == "rtcap" {
     R.resetHistory = true
   }
   var gt = [Double]()
+  R.profSplit = arg("prof") == "1"; var pc = [Double](), pt = [Double]()
+  if arg("pipe") == "1" {   // 게임처럼 기다리지 않고 이어 그림 (2 장까지 겹침): GPU 가 쉬며 클럭을 낮추는지 확인
+    let sem = DispatchSemaphore(value: 2); let lock = NSLock(); var ts = [Double](); let t0 = Date()
+    for i in 0..<n { sem.wait(); cam.yaw += yr / 60; let cb = queue.makeCommandBuffer()!; R.encodeFrame(cb, cam: cam, accumulate: false); R.encodePresent(cb, src: R.displaySource, dst: ldr)
+      cb.addCompletedHandler { c in lock.lock(); if i >= 8 { ts.append(c.gpuEndTime - c.gpuStartTime) }; lock.unlock(); sem.signal() }; cb.commit() }
+    for _ in 0..<2 { sem.wait() }
+    ts.sort(); log(String(format: "이어 그림: GPU 가운데 %.2f ms (p90 %.2f), 벽시계 %.2f ms/장", ts[ts.count / 2] * 1000, ts[ts.count * 9 / 10] * 1000, Date().timeIntervalSince(t0) * 1000 / Double(n)))
+    exit(0)
+  }
+  if arg("interp") == "1" {   // 12-03 시험: MetalFX 프레임 보간. 진짜 프레임은 30 fps 간격 (각도 2 배) 으로 그리고 사이 프레임을 보간 -> 60 fps 줄 f###.png (짝수 진짜, 홀수 보간)
+    let fd = MTLFXFrameInterpolatorDescriptor()
+    fd.colorTextureFormat = .rgba16Float; fd.outputTextureFormat = .rgba16Float; fd.depthTextureFormat = .depth32Float; fd.motionTextureFormat = .rg16Float
+    fd.inputWidth = rs.x; fd.inputHeight = rs.y; fd.outputWidth = out.x; fd.outputHeight = out.y
+    guard let fi = fd.makeFrameInterpolator(device: device) else { log("프레임 보간기 만들기 실패"); exit(1) }
+    func t16(_ u: MTLTextureUsage) -> MTLTexture { let q = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba16Float, width: out.x, height: out.y, mipmapped: false); q.usage = u; q.storageMode = .private; return device.makeTexture(descriptor: q)! }
+    let cur = t16(fi.colorTextureUsage.union([.shaderRead])), prev = t16(fi.colorTextureUsage.union([.shaderRead])), mid = t16(fi.outputTextureUsage.union([.shaderRead, .shaderWrite]))
+    let mvs = Float(arg("mvs") ?? "1")!
+    var it = [Double](); var k = 0
+    for i in 0..<n {
+      cam.yaw += 2 * yr / 60
+      let cb = queue.makeCommandBuffer()!; R.encodeFrame(cb, cam: cam, accumulate: false)
+      let bl = cb.makeBlitCommandEncoder()!; bl.copy(from: cur, to: prev); bl.copy(from: R.output, to: cur); bl.endEncoding()
+      cb.commit(); cb.waitUntilCompleted()
+      if i == 0 { continue }
+      let c2 = queue.makeCommandBuffer()!
+      fi.colorTexture = cur; fi.prevColorTexture = prev; fi.depthTexture = R.depth; fi.motionTexture = R.motion; fi.outputTexture = mid
+      fi.motionVectorScaleX = mvs; fi.motionVectorScaleY = mvs; fi.deltaTime = 1.0 / 30; fi.nearPlane = 0.05; fi.farPlane = 2e5; fi.fieldOfView = cam.fovY * 180 / .pi; fi.aspectRatio = Float(rs.x) / Float(rs.y)
+      fi.jitterOffsetX = R.U.jitter.x; fi.jitterOffsetY = R.U.jitter.y; fi.shouldResetHistory = i == 1; fi.isDepthReversed = true
+      fi.encode(commandBuffer: c2); c2.commit(); c2.waitUntilCompleted(); if i >= 8 { it.append(c2.gpuEndTime - c2.gpuStartTime) }
+      if ns > 0 && i >= n - ns {
+        let c3 = queue.makeCommandBuffer()!; R.encodePresent(c3, src: mid, dst: ldr); c3.commit(); c3.waitUntilCompleted(); savePNG(ldr, outdir + String(format: "/f%03d.png", 2 * k))
+        let c4 = queue.makeCommandBuffer()!; R.encodePresent(c4, src: cur, dst: ldr); c4.commit(); c4.waitUntilCompleted(); savePNG(ldr, outdir + String(format: "/f%03d.png", 2 * k + 1)); k += 1
+      }
+    }
+    it.sort(); log(String(format: "프레임 보간 GPU 가운데 %.2f ms (p90 %.2f), 입력 %dx%d -> %dx%d", it[it.count / 2] * 1000, it[it.count * 9 / 10] * 1000, rs.x, rs.y, out.x, out.y))
+    exit(0)
+  }
   // --stillafter K: K 장 뒤 카메라 멈춤 -> 게임과 같게 36 장 (0.6 초) 노이즈 제거를 잇고 그 뒤 누적. --stillsave a,b 장은 새 방식 (노이즈 제거 화면 + 누적 128 -> 512 섞기) / 옛 방식 (누적 날것) 을 둘 다 저장
   let still = Int(arg("stillafter") ?? "-1")!, ss = Set((arg("stillsave") ?? "").split(separator: ",").compactMap { Int($0) })
   let ldr2 = device.makeTexture(descriptor: d)!
@@ -187,10 +225,11 @@ if mode == "rtcap" {
     } else { R.encodePresent(cb, src: R.displaySource, dst: ldr); if ss.contains(i) { R.encodePresent(cb, src: R.displaySource, dst: ldr2) } }
     if ss.contains(i) { cb.commit(); cb.waitUntilCompleted(); savePNG(ldr, outdir + String(format: "/new_%04d.png", i)); savePNG(ldr2, outdir + String(format: "/old_%04d.png", i)); continue }
     cb.commit(); cb.waitUntilCompleted()
-    if i >= 8 { gt.append(cb.gpuEndTime - cb.gpuStartTime) }
+    if i >= 8 { gt.append(cb.gpuEndTime - cb.gpuStartTime); pc.append(R.profT[0]); pt.append(R.profT[1]) }
     if ns > 0 && i >= n - ns { savePNG(ldr, outdir + String(format: "/f%03d.png", i)) }
   }
-  gt.sort()
+  gt.sort(); pc.sort(); pt.sort()
+  if R.profSplit { log(String(format: "나눠 잼 (가운데): 캐시 정리 + 갱신 %.2f ms, 경로 추적 %.2f ms, 노이즈 제거 + 출력 %.2f ms", pc[pc.count / 2] * 1000, pt[pt.count / 2] * 1000, gt[gt.count / 2] * 1000)) }
   log(String(format: "실시간 %dx%d -> 출력 %dx%d, GPU 가운데 %.2f ms (p90 %.2f), %d 장, 회전 %.1f 도/초", rs.x, rs.y, out.x, out.y, gt[gt.count / 2] * 1000, gt[gt.count * 9 / 10] * 1000, n, yr * 180 / .pi))
   exit(0)
 }

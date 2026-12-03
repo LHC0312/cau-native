@@ -72,6 +72,9 @@ final class Renderer {
   var realtimeBounces: Float = 2   // 실시간: 2 튐 + 노이즈 제거, 정지 누적: maxBounces
   var useDenoiser = true
   var lastSunKey = ""
+  var cacheHalf = ProcessInfo.processInfo.environment["CAU_CACHEHALF"] != "0"   // 12-03: 빛 캐시 갱신을 프레임마다 8x8 묶음 반만 (엇갈림). 같은 시점 짝 / 깜빡임 같고 GPU -0.4 ms. CAU_CACHEHALF=0 = 옛 (매 프레임 전부)
+  var profSplit = false   // 12-03 시험: 캐시 / 경로 추적 / 노이즈 제거를 따로 commit 해서 GPU 시간을 나눠 잼 (rtcap --prof 1)
+  var profT = [Double](repeating: 0, count: 3)
   var sunInfo = (alt: 0.0, az: 0.0)
 
   init(device: MTLDevice, queue: MTLCommandQueue, world: World, shaderDir: URL) throws {
@@ -110,14 +113,15 @@ final class Renderer {
       let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: f, width: s.x, height: s.y, mipmapped: false); d.usage = u; d.storageMode = .private; return device.makeTexture(descriptor: d)!
     }
     color = tex(.rgba16Float, render); depthR = tex(.r32Float, render); motion = tex(.rg16Float, render); normal = tex(.rgba16Float, render)
-    diff = tex(.rgba16Float, render); spec = tex(.rgba16Float, render); rough = tex(.r16Float, render); accum = tex(.rgba32Float, render)
+    let albF: MTLPixelFormat = ProcessInfo.processInfo.environment["CAU_ALB8"] == "0" ? .rgba16Float : .rgba8Unorm   // 12-03: 노이즈 제거 알베도 안내 버퍼 8 비트 (알베도 0..1, 질감도 8 비트). 짝 / 깜빡임 같고 노이즈 제거 -0.4 ms. CAU_ALB8=0 = 옛 16 비트
+    diff = tex(albF, render); spec = tex(albF, render); rough = tex(.r16Float, render); accum = tex(.rgba32Float, render)
     depth = tex(.depth32Float, render, [.shaderRead, .renderTarget])
     output = tex(.rgba16Float, out, [.shaderRead, .shaderWrite, .renderTarget])
     denoiser = nil
     if useDenoiser && MTLFXTemporalDenoisedScalerDescriptor.supportsDevice(device) {
       let d = MTLFXTemporalDenoisedScalerDescriptor()
       d.colorTextureFormat = .rgba16Float; d.depthTextureFormat = .depth32Float; d.motionTextureFormat = .rg16Float
-      d.diffuseAlbedoTextureFormat = .rgba16Float; d.specularAlbedoTextureFormat = .rgba16Float; d.normalTextureFormat = .rgba16Float; d.roughnessTextureFormat = .r16Float
+      d.diffuseAlbedoTextureFormat = diff.pixelFormat; d.specularAlbedoTextureFormat = spec.pixelFormat; d.normalTextureFormat = .rgba16Float; d.roughnessTextureFormat = .r16Float
       d.outputTextureFormat = .rgba16Float
       d.inputWidth = render.x; d.inputHeight = render.y; d.outputWidth = out.x; d.outputHeight = out.y
       d.requiresSynchronousInitialization = true
@@ -159,30 +163,7 @@ final class Renderer {
     resetHistory = true; accumN = 0
   }
 
-  // 한 프레임: accumulate = 정지 / 촬영 누적 (노이즈 제거 없음)
-  func encodeFrame(_ cb: MTLCommandBuffer, cam: Camera, accumulate: Bool) {
-    let aspect = Float(renderSize.x) / Float(renderSize.y)
-    let fwd = normalize(cam.fwd), right = normalize(cross(fwd, SIMD3(0, 1, 0))), up = cross(right, fwd)
-    U.camPos = SIMD4(cam.pos, tan(cam.fovY / 2)); U.camRight = SIMD4(right, aspect); U.camUp = SIMD4(up, Float(season)); U.camFwd = SIMD4(fwd, sky.cumulusCover)   // w = 낮은 적운 덮임 (셰이더 cumulusLayer)
-    updateSky(cb)
-    let view = lookTo(eye: cam.pos, fwd: fwd, up: up), proj = perspectiveReversedInfinite(fovY: cam.fovY, aspect: aspect, near: 0.05)
-    let vp = proj * view
-    U.viewProj = vp; U.prevViewProj = (resetHistory ? vp : prevVP)
-    let j = SIMD2(halton(Int(frame % 32) + 1, 2), halton(Int(frame % 32) + 1, 3)) - 0.5
-    U.jitter = j
-    U.size = SIMD2(UInt32(renderSize.x), UInt32(renderSize.y))
-    U.frame = frame; U.accumIndex = accumN
-    let cacheOn = useCache && !accumulate
-    U.flags = (accumulate ? 1 : 0) | ((!accumulate && denoiser != nil) ? 2 : 0) | (cacheOn ? 4 : 0) | (Renderer.dbg << 4) | (Renderer.perf << 8)   // CAU_DBG: 1 유리 / 창 가림판, 2 창 반사만, 3 창 실내만 (측정용)
-    U.params.y = accumulate ? maxBounces : min(maxBounces, realtimeBounces)
-    U.instanceCount = UInt32(world.instanceCount)
-    let enc = cb.makeComputeCommandEncoder()!
-    if cacheOn {   // 캐시 정리 → 갱신 → 본 렌더 (같은 인코더, 순서대로)
-      var fr = frame
-      enc.setComputePipelineState(psoCacheRes); enc.setBuffer(cacheBuf, offset: 0, index: 0); enc.setBytes(&fr, length: 4, index: 1)
-      enc.dispatchThreads(MTLSize(width: 1 << 20, height: 1, depth: 1), threadsPerThreadgroup: MTLSize(width: 256, height: 1, depth: 1))
-      enc.memoryBarrier(scope: .buffers)
-    }
+  func bindTrace(_ enc: MTLComputeCommandEncoder) {
     enc.setComputePipelineState(psoTrace)
     enc.setBytes(&U, length: MemoryLayout<Uniforms>.stride, index: 0)
     enc.setAccelerationStructure(world.tlas, bufferIndex: 1)
@@ -197,14 +178,46 @@ final class Renderer {
     enc.setBuffer(classMats ?? world.matBuf, offset: 0, index: 9)
     enc.setBuffer(cacheBuf, offset: 0, index: 10)
     enc.setBuffer(lampBuf ?? world.matBuf, offset: 0, index: 11)
+  }
+
+  // 한 프레임: accumulate = 정지 / 촬영 누적 (노이즈 제거 없음)
+  func encodeFrame(_ cb: MTLCommandBuffer, cam: Camera, accumulate: Bool) {
+    let aspect = Float(renderSize.x) / Float(renderSize.y)
+    let fwd = normalize(cam.fwd), right = normalize(cross(fwd, SIMD3(0, 1, 0))), up = cross(right, fwd)
+    U.camPos = SIMD4(cam.pos, tan(cam.fovY / 2)); U.camRight = SIMD4(right, aspect); U.camUp = SIMD4(up, Float(season)); U.camFwd = SIMD4(fwd, sky.cumulusCover)   // w = 낮은 적운 덮임 (셰이더 cumulusLayer)
+    updateSky(cb)
+    let view = lookTo(eye: cam.pos, fwd: fwd, up: up), proj = perspectiveReversedInfinite(fovY: cam.fovY, aspect: aspect, near: 0.05)
+    let vp = proj * view
+    U.viewProj = vp; U.prevViewProj = (resetHistory ? vp : prevVP)
+    let j = SIMD2(halton(Int(frame % 32) + 1, 2), halton(Int(frame % 32) + 1, 3)) - 0.5
+    U.jitter = j
+    U.size = SIMD2(UInt32(renderSize.x), UInt32(renderSize.y))
+    U.frame = frame; U.accumIndex = accumN
+    let cacheOn = useCache && !accumulate
+    U.flags = (accumulate ? 1 : 0) | ((!accumulate && denoiser != nil) ? 2 : 0) | (cacheOn ? 4 : 0) | (cacheHalf ? (1 << 30) : 0) | (Renderer.dbg << 4) | (Renderer.perf << 8)   // CAU_DBG: 1 유리 / 창 가림판, 2 창 반사만, 3 창 실내만 (측정용)
+    U.params.y = accumulate ? maxBounces : min(maxBounces, realtimeBounces)
+    U.instanceCount = UInt32(world.instanceCount)
+    var cbT = cb
+    if profSplit { cbT = queue.makeCommandBuffer()! }
+    let enc = cbT.makeComputeCommandEncoder()!
+    if cacheOn {   // 캐시 정리 → 갱신 → 본 렌더 (같은 인코더, 순서대로)
+      var fr = frame
+      enc.setComputePipelineState(psoCacheRes); enc.setBuffer(cacheBuf, offset: 0, index: 0); enc.setBytes(&fr, length: 4, index: 1)
+      enc.dispatchThreads(MTLSize(width: 1 << 20, height: 1, depth: 1), threadsPerThreadgroup: MTLSize(width: 256, height: 1, depth: 1))
+      enc.memoryBarrier(scope: .buffers)
+    }
+    bindTrace(enc)
     if cacheOn && (Renderer.perf & 2) == 0 {
       enc.setComputePipelineState(psoCacheUpd)
       enc.dispatchThreads(MTLSize(width: (renderSize.x + 3) / 4, height: (renderSize.y + 3) / 4, depth: 1), threadsPerThreadgroup: MTLSize(width: 8, height: 8, depth: 1))
       enc.memoryBarrier(scope: .buffers)
       enc.setComputePipelineState(psoTrace)
     }
-    enc.dispatchThreads(MTLSize(width: renderSize.x, height: renderSize.y, depth: 1), threadsPerThreadgroup: MTLSize(width: 8, height: 8, depth: 1))
-    enc.endEncoding()
+    var enc2 = enc
+    if profSplit { enc.endEncoding(); cbT.commit(); cbT.waitUntilCompleted(); profT[0] = cbT.gpuEndTime - cbT.gpuStartTime; cbT = queue.makeCommandBuffer()!; enc2 = cbT.makeComputeCommandEncoder()!; bindTrace(enc2) }
+    enc2.dispatchThreads(MTLSize(width: renderSize.x, height: renderSize.y, depth: 1), threadsPerThreadgroup: MTLSize(width: 8, height: 8, depth: 1))
+    enc2.endEncoding()
+    if profSplit { cbT.commit(); cbT.waitUntilCompleted(); profT[1] = cbT.gpuEndTime - cbT.gpuStartTime }
     if accumulate { accumN += 1 }
     if !accumulate, let dn = denoiser {
       // 깊이: r32f → depth32Float (전체 화면 삼각형)

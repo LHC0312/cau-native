@@ -23,6 +23,7 @@ struct Scene {
   texture2d<float> tintMap;
   float2 nightWin;   // x = 창 불빛 비율 (0 이면 낮), y = 휘도
   int season;        // 0 여름, 1 가을
+  uint perf;         // CAU_PERF (시험 깃발)
 };
 inline bool U_night_on(const thread Scene &S) { return S.nightWin.x > 0; }
 inline int U_season(const thread Scene &S) { return S.season; }
@@ -109,6 +110,7 @@ inline Surf surface(const thread Scene &S, const thread Hit &h, float3 ro, float
       m.kind = 1;
     }
   }
+  if (S.perf & 128u) m.kind = 0;   // 시험 128: 절차 재질 끔 (비용 재기)
   float3 col = m.baseColor.rgb;
   if (m.flags & F_VCOL) col *= unpackCol(a0.col) * w0 + unpackCol(a1.col) * bc.x + unpackCol(a2.col) * bc.y;
   if ((inst.flags & 2u) && (m.flags & F_LEAF) && U_season(S) > 0) { float3 tc = unpackCol(inst.tint); col = tc * (luminance(col) / max(luminance(tc), 1e-3f)) * 1.6f; }   // 가을 잎색 (밝기 유지, 단풍은 조금 밝음)
@@ -536,7 +538,7 @@ kernel void pathTrace(uint2 gid [[thread_position_in_grid]],
                       texture2d<float, access::write> outRough [[texture(9)]],
                       texture2d<float, access::read_write> accum [[texture(10)]]) {
   if (gid.x >= U.size.x || gid.y >= U.size.y) return;
-  Scene S{accel, insts, subs, mats, indices, pos, attrs, texsets, lamps, classMats, classMap, tintMap, U.night.x > 0 ? float2(U.night.z, U.night.w) : float2(0), int(U.camUp.w)};
+  Scene S{accel, insts, subs, mats, indices, pos, attrs, texsets, lamps, classMats, classMap, tintMap, U.night.x > 0 ? float2(U.night.z, U.night.w) : float2(0), int(U.camUp.w), (U.flags >> 8)};
   Rng rng{pcg(gid.x + gid.y * 65536u) ^ pcg(U.frame * 9781u + 1u)};
   bool accumMode = (U.flags & 1u) != 0;
   float2 jit = accumMode ? float2(rng.next(), rng.next()) - 0.5f : U.jitter;
@@ -590,7 +592,7 @@ kernel void pathTrace(uint2 gid [[thread_position_in_grid]],
     }
     coneW += spread * h.distance;
     float2 sj = float2(rng.next(), rng.next()); if (!accumMode && !((U.flags >> 8) & 16u)) sj = float2(-1);   // 실시간 = 세계 해시 (CAU_PERF 16 = 옛 방식)
-    Surf s = surface(S, h, ro, rd, ((U.flags >> 8) & 1u) && b >= 1 && (U.flags & 4u) ? -1.0f : coneW, sj);
+    Surf s = surface(S, h, ro, rd, (((U.flags >> 8) & 1u) && b >= 1 && (U.flags & 4u)) || ((U.flags >> 8) & 256u) ? -1.0f : coneW, sj);   // 시험 256: 질감 끔
     s.rough = max(s.rough, pathRough); s.coatR = max(s.coatR, pathRough);
     { uint dbg = (U.flags >> 4) & 15u;   // 측정용 (CAU_DBG)
       if (dbg == 1u) {   // 갈래 가림판 (CAU_LIN 로 읽음): R 창/유리 8, 수평 2, 수직 0.5 / G 잎 8 / B 해 받음 8 / 하늘 = (0, 2, 0)
@@ -657,7 +659,7 @@ kernel void pathTrace(uint2 gid [[thread_position_in_grid]],
       float3 Ld = normalize(t * (st * cos(ph)) + bb * (st * sin(ph)) + sunD * ct);
       float3 f = evalBRDF(s, lb, v, Ld);
       if (any(f > 0)) {
-        float3 tr = shadowTrans(S, dot(Ld, s.ng) > 0 ? po : offsetRay(s.p, -s.ng), Ld, 2e5f, IS, IA);
+        float3 tr = (S.perf & 32u) ? float3(1) : shadowTrans(S, dot(Ld, s.ng) > 0 ? po : offsetRay(s.p, -s.ng), Ld, 2e5f, IS, IA);   // 시험 32: 해 그림자 광선 끔 (비용 재기)
         if (any(tr > 0)) { float pl = 1.0f / sunOmega, pb = pdfBRDF(s, lb, v, Ld); float3 c = thr * f * tr * sunL * cloudShadow(U, s.p, sunD) * (powerH(pl, pb) / pl); if (b > 0) c *= min(1.0f, CLAMP_IND / max(luminance(c), 1e-6f)); L += c; }
       }
     }
@@ -685,7 +687,7 @@ kernel void pathTrace(uint2 gid [[thread_position_in_grid]],
   }
 
   // 대기 원근 (첫 구간만). 하늘은 LUT 에 이미 들어 있음
-  if (U.params.z > 0 && primT > 0) {
+  if (U.params.z > 0 && primT > 0 && !((U.flags >> 8) & 512u)) {   // 시험 512: 대기 원근 끔
     float tkm = primT * 1e-3f; float3 o = float3(0, AP.Rg + U.atmo.z, 0), tr;
     float3 ins = integrateScatter(AP, transLUT, msLUT, o, primDir, tkm, sunD, 8, tr) * U.sunIllum.rgb;
     // 첫 표면의 빛만 투과로 줄이면 좋지만 경로 전체가 한 덩이라 전체에 적용 (첫 구간이 지배적)
@@ -733,7 +735,8 @@ kernel void cacheUpdate(uint2 gid [[thread_position_in_grid]], constant Uniforms
                         texture2d<float> transLUT [[texture(0)]], texture2d<float> msLUT [[texture(1)]], texture2d<float> skyLUT [[texture(2)]],
                         texture2d<uint> classMap [[texture(11)]], texture2d<float> tintMap [[texture(12)]], device const Lamp *lamps [[buffer(11)]]) {
   uint2 tiles = (U.size + 3u) / 4u; if (gid.x >= tiles.x || gid.y >= tiles.y) return;
-  Scene S{accel, insts, subs, mats, indices, pos, attrs, texsets, lamps, classMats, classMap, tintMap, U.night.x > 0 ? float2(U.night.z, U.night.w) : float2(0), int(U.camUp.w)};
+  if ((U.flags & (1u << 30)) && (((gid.x >> 3) + (gid.y >> 3) + U.frame) & 1u) != 0u) return;   // 12-03: 8x8 묶음 반만 갱신 (프레임마다 엇갈림; 스레드마다 엇갈리면 SIMD 가 그대로 기다려 이득 없음)   // 12-03 선택지: 반 칸만 갱신 (프레임마다 엇갈림)
+  Scene S{accel, insts, subs, mats, indices, pos, attrs, texsets, lamps, classMats, classMap, tintMap, U.night.x > 0 ? float2(U.night.z, U.night.w) : float2(0), int(U.camUp.w), (U.flags >> 8)};
   Rng rng{pcg(gid.x * 9176u + gid.y * 65537u) ^ pcg(U.frame * 7919u + 3u)};
   uint2 px = min(gid * 4u + uint2(rng.next() * 4, rng.next() * 4), U.size - 1u);
   float2 ndc = ((float2(px) + 0.5f) / float2(U.size)) * 2 - 1; ndc.y = -ndc.y;
