@@ -1,8 +1,9 @@
 #!/bin/zsh
 # CAU.app + .dmg 만들기 (12-03). 쓰기: tools/make_app.sh <출력 폴더> [판 이름]
 #  1) 엔진이 실제로 여는 파일을 open() 가로채기로 추적 (짧은 촬영 한 번) -> 그 파일만 CAU.app/Contents/Resources/CG/ 에 원래 짜임 그대로
-#  2) 실행 파일 Contents/MacOS/cau, Info.plist, 아이콘 (대표 렌더에서), 임시 서명 (ad-hoc; 개발자 인증서가 없어 공증은 못 함)
-#  3) CAU.app + 응용 프로그램 바로가기를 담은 압축 dmg
+#  2) 실행 파일 Contents/MacOS/cau, Info.plist, 아이콘 (대표 렌더에서), 서명: 키체인에 'Developer ID Application' 이 있으면 그것 (hardened runtime + 시각 도장), 없으면 임시 (ad-hoc)
+#  3) CAU.app + 응용 프로그램 바로가기를 담은 압축 dmg. 서명했고 CAU_NOTARY_KEY (.p8 경로) / CAU_NOTARY_KEY_ID / CAU_NOTARY_ISSUER 가 있으면 dmg 서명 -> 공증 (notarytool) -> 붙이기 (stapler)
+#     예: CAU_NOTARY_KEY=~/Downloads/AuthKey_XXXX.p8 CAU_NOTARY_KEY_ID=XXXX CAU_NOTARY_ISSUER=<uuid> tools/make_app.sh ~/out
 #  엔진은 Bundle.main.resourcePath/CG 를 자료 뿌리로 씀 (Campus.swift CG_ROOT)
 set -e
 OUT=${1:?출력 폴더}; VER=${2:-$(date +%Y.%m.%d)}
@@ -59,11 +60,27 @@ cat > $APP/Contents/Info.plist <<EOF
 </dict></plist>
 EOF
 cp $NAT/../native/data/app/ATTRIBUTION.md $APP/Contents/Resources/ 2>/dev/null || true
-codesign --force --deep --sign - $APP
+SID=${CAU_SIGN_ID:-$(security find-identity -v -p codesigning | grep -o '"Developer ID Application: [^"]*"' | head -1 | tr -d '"')}
+if [ -n "$SID" ]; then echo "서명: $SID"; codesign --force --options runtime --timestamp --sign "$SID" $APP; codesign --verify --strict --verbose=1 $APP
+else echo "Developer ID 인증서 없음 -> 임시 서명 (받는 사람이 처음 열 때 '그래도 열기')"; codesign --force --deep --sign - $APP; fi
 # 3) dmg
 D=$T/dmg; mkdir -p $D; cp -R $APP $D/; ln -s /Applications $D/Applications
 cp $NAT/data/app/README.txt $D/"읽어 주세요.txt" 2>/dev/null || true
 rm -f $OUT/CAU-native-macos.dmg
-hdiutil create -volname "중앙대 실사 캠퍼스" -srcfolder $D -ov -format UDZO -fs HFS+ $OUT/CAU-native-macos.dmg >/dev/null
+# -srcfolder 는 /Volumes/<이름> 에 붙여 복사하는데, 그 경로에서 서명된 앱을 실행한 적이 있으면 macOS 앱 보호가 막음 ("작업이 허용되지 않음") -> 빈 이미지를 임시 지점에 붙여 복사
+MB=$(( $(du -sm $D | cut -f1) * 12 / 10 + 20 ))
+hdiutil create -volname "중앙대 실사 캠퍼스" -size ${MB}m -fs HFS+ -type UDIF -ov $T/rw.dmg >/dev/null
+mkdir -p $T/mnt; hdiutil attach $T/rw.dmg -mountpoint $T/mnt -nobrowse -noverify >/dev/null
+ditto $D $T/mnt; hdiutil detach $T/mnt >/dev/null
+hdiutil convert $T/rw.dmg -format UDZO -ov -o $OUT/CAU-native-macos.dmg >/dev/null
+if [ -n "$SID" ]; then
+  codesign --timestamp --sign "$SID" $OUT/CAU-native-macos.dmg
+  if [ -n "$CAU_NOTARY_KEY" ] && [ -n "$CAU_NOTARY_KEY_ID" ] && [ -n "$CAU_NOTARY_ISSUER" ]; then
+    xcrun notarytool submit $OUT/CAU-native-macos.dmg --key ${~CAU_NOTARY_KEY} --key-id $CAU_NOTARY_KEY_ID --issuer $CAU_NOTARY_ISSUER --wait --timeout 30m | tee $OUT/notary.log
+    grep -q "status: Accepted" $OUT/notary.log || { echo "공증 실패: xcrun notarytool log <id> 로 까닭 보기"; exit 1; }
+    xcrun stapler staple $OUT/CAU-native-macos.dmg && xcrun stapler validate $OUT/CAU-native-macos.dmg
+    spctl -a -t open --context context:primary-signature -v $OUT/CAU-native-macos.dmg
+  fi
+fi
 rm -rf $T
 ls -la $OUT/CAU-native-macos.dmg; shasum -a 256 $OUT/CAU-native-macos.dmg
