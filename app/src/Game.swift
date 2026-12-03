@@ -28,8 +28,10 @@ final class GameView: NSView {
   var lastMove = CACurrentMediaTime()
   var autoShot = 0, autoPath = "", ticks = 0, autoMove = false, rendered = 0, gpuTimes = [Double](), t0Test = CACurrentMediaTime()
   var frameTimes = [Double]()
+  var autoStop = 0
+  var recentGpu = [Double]()   // 최근 60 프레임 GPU 시간
   var gpuErrors = 0, lastAdaptT = CACurrentMediaTime(), lastAdaptN = 0
-  var autoScale = true, maxScale: Float = 0.6   // 1~4 키로 배율을 정하면 자동 끔
+  var autoScale = true, maxScale: Float = 0.5   // 1~4 키로 배율을 정하면 자동 끔
 
   init(frame: NSRect, renderer: Renderer, cam: Camera) {
     r = renderer; self.cam = cam
@@ -41,7 +43,7 @@ final class GameView: NSView {
     hud = NSTextField(labelWithString: ""); hud.textColor = .white; hud.font = .monospacedSystemFont(ofSize: 11, weight: .regular)
     hud.frame = NSRect(x: 8, y: 8, width: 900, height: 34); hud.autoresizingMask = [.maxXMargin, .maxYMargin]; addSubview(hud)
     probeIn = r.device.makeBuffer(length: 16 * 8, options: .storageModeShared); probeDir = r.device.makeBuffer(length: 16 * 8, options: .storageModeShared); probeOut = r.device.makeBuffer(length: 4 * 8, options: .storageModeShared)
-    let dl = displayLink(target: self, selector: #selector(tick)); dl.add(to: .main, forMode: .common)
+    let dl = displayLink(target: self, selector: #selector(tick)); dl.preferredFrameRateRange = CAFrameRateRange(minimum: 30, maximum: 60, preferred: 60); dl.add(to: .main, forMode: .common)   // 12-03: 60 fps 상한 (ProMotion 120 Hz 에서 두 배로 그려 무거웠음)
   }
   required init?(coder: NSCoder) { fatalError() }
   override var acceptsFirstResponder: Bool { true }
@@ -68,20 +70,27 @@ final class GameView: NSView {
     let (rs, out, scr) = sizes()
     if out != r.outSize || rs != r.renderSize || layerM.drawableSize.width != CGFloat(scr.x) { layerM.drawableSize = CGSize(width: scr.x, height: scr.y); r.resize(render: rs, output: out); makeSpatial(out, scr) }
     let now = CACurrentMediaTime(); let dt = Float(min(0.1, now - lastT)); lastT = now
+    if autoMove && autoStop > 0 && ticks >= autoStop { autoMove = false; log("자동 회전 멈춤 (틱 \(ticks))") }   // 시험: 멈춘 뒤 화면
     if autoMove { cam.yaw += 0.25 * dt }
     r.sky.wind += dt * 0.0023   // 구름이 바람 따라 흐름 (2.3 m/s, findings KMA 값과 같은 크기, 높은 구름 바람은 더 셈 — 어림)
     let moved = update(dt) || autoMove
     if moved { stillFrames = 0; r.accumN = 0; lastMove = now } else { stillFrames += 1 }
     // 0.3 s 넘게 멈추면 누적 (경로 추적 기준 화질로 수렴)
-    let accumulate = (now - lastMove) > 0.35 && stillFrames > 8
-    // 12-03 자동 해상도: 움직이는 동안 1.5 초마다 실제 그린 fps 를 재서 55 넘으면 렌더 배율 올림 (자글거림 줄임), 30 밑이면 내림. 상한 = maxScale (M3 이상 0.6, M1/M2 0.35)
+    // 12-03: 멈추자마자 누적 날것 (1~수십 장) 을 보여 자글거렸음 (사용자 "조금이라도 멈추면 자글거려") -> 0.6 초는 노이즈 제거를 이어 깨끗한 화면을 만들고,
+    //  그 뒤 누적하는 동안 그 화면을 그대로 보여 주다 누적 128 -> 512 장에서 천천히 섞어 기준 화질로 (노이즈 제거기가 없으면 옛 방식)
+    let accumulate = (now - lastMove) > 0.6 && stillFrames > 20
+    // 12-03 자동 해상도: 움직이는 동안 1.5 초마다 실제 그린 fps 를 재서 55 넘으면 렌더 배율 올림 (자글거림 줄임), 30 밑이면 내림. 상한 = maxScale (M3 이상 0.5, M1/M2 0.35)
     if accumulate || rendered < 150 || now - lastAdaptT > 3 { lastAdaptT = now; lastAdaptN = rendered }   // 시작 예열 (빛 캐시 / 노이즈 제거 첫 프레임) 은 뺌
     else if now - lastAdaptT > 1.5 {
       let fps = Double(rendered - lastAdaptN) / (now - lastAdaptT); lastAdaptT = now; lastAdaptN = rendered
-      if autoScale && fps < 30 && renderScale > 0.16 { renderScale = max(0.15, renderScale * 0.85); log(String(format: "느림 %.0f fps -> 렌더 배율 %.2f", fps, renderScale)) }
-      else if autoScale && fps > 55 && renderScale < maxScale - 0.005 { renderScale = min(maxScale, renderScale * 1.08); log(String(format: "여유 %.0f fps -> 렌더 배율 %.2f", fps, renderScale)) }
+      let g = recentGpu.sorted(); let gm = g.isEmpty ? 1.0 : g[g.count / 2]
+      if autoScale && fps < 40 && renderScale > 0.16 { renderScale = max(0.15, renderScale * 0.85); log(String(format: "느림 %.0f fps -> 렌더 배율 %.2f", fps, renderScale)) }
+      else if autoScale && fps > 56 && gm < 0.0115 && renderScale < maxScale - 0.005 { renderScale = min(maxScale, renderScale * 1.08); log(String(format: "여유 %.0f fps, GPU %.1f ms -> 렌더 배율 %.2f", fps, gm * 1000, renderScale)) }   // 12-03 '무거움': GPU 를 꽉 채우지 않게 60 fps 에서 GPU 70 % (11.5 ms) 밑일 때만 올림
     }
     if !accumulate && r.accumN > 0 { r.accumN = 0 }
+    // 12-03 '무거움': 멈춰서 누적이 1024 장 (기준 화질) 에 닿거나 창이 안 보이면 더 그리지 않음 (GPU 쉼)
+    if accumulate && r.accumN >= 1024 { return }
+    if let w = window, !w.occlusionState.contains(.visible) { return }
     guard inflight.wait(timeout: .now()) == .success else { return }
     guard let drawable = layerM.nextDrawable(), let cb = r.queue.makeCommandBuffer() else { inflight.signal(); return }
     // 발밑 / 앞 질의 (결과는 다음 프레임에 씀)
@@ -89,10 +98,10 @@ final class GameView: NSView {
     r.encodeFrame(cb, cam: cam, accumulate: accumulate)
     if r.autoExposure { r.encodeMeter(cb) }
     if let sp = spatial, let l = ldr {
-      r.encodePresent(cb, src: r.displaySource, dst: l)
+      present(cb, l)
       sp.colorTexture = l; sp.outputTexture = drawable.texture; sp.inputContentWidth = l.width; sp.inputContentHeight = l.height
       sp.encode(commandBuffer: cb)
-    } else { r.encodePresent(cb, src: r.displaySource, dst: drawable.texture) }
+    } else { present(cb, drawable.texture) }
     ticks += 1
     if autoShot > 0 && ticks == autoShot {   // 자체 시험: 이 프레임의 화면을 PNG 로 저장하고 끝냄
       let tex = drawable.texture, path = autoPath
@@ -113,13 +122,21 @@ final class GameView: NSView {
       }
       let p = self.probeOut.contents().assumingMemoryBound(to: Float.self); let v = (0..<5).map { p[$0] }
       let ev = self.r.meteredEV()
-      DispatchQueue.main.async { self.rendered += 1; if self.rendered == 60 { self.t0Test = CACurrentMediaTime() }; if self.ticks > 30 { self.gpuTimes.append(gpu) }; self.lastProbe = v; self.probeOK = true; if self.r.autoExposure && self.r.accumN == 0 { let d = ev - self.r.sky.ev100; if abs(d) > 0.02 { self.r.sky.ev100 += d * 0.08 } }; self.fpsAcc += gpu; self.fpsN += 1; if self.fpsN >= 20 { self.fpsShow = self.fpsAcc / Double(self.fpsN); self.fpsAcc = 0; self.fpsN = 0 } }
+      DispatchQueue.main.async { if self.r.accumN == 0 { self.recentGpu.append(gpu); if self.recentGpu.count > 60 { self.recentGpu.removeFirst() } } }
+      DispatchQueue.main.async { self.rendered += 1; if self.rendered == 60 { self.t0Test = CACurrentMediaTime() }; if self.ticks > 30 && self.gpuTimes.count < 4000 { self.gpuTimes.append(gpu) }; self.lastProbe = v; self.probeOK = true; if self.r.autoExposure && self.r.accumN == 0 { let d = ev - self.r.sky.ev100; if abs(d) > 0.02 { self.r.sky.ev100 += d * 0.08 } }; self.fpsAcc += gpu; self.fpsN += 1; if self.fpsN >= 20 { self.fpsShow = self.fpsAcc / Double(self.fpsN); self.fpsAcc = 0; self.fpsN = 0 } }
       self.inflight.signal(); _ = t0
     }
     cb.commit()
     let mode = (walk ? "걷기" : "날기") + String(format: " 출력 x%.2f", displayScale)
     hud.stringValue = String(format: "GPU %.1f ms  렌더 %dx%d → %dx%d  %@  누적 %d  |  %04d-%02d-%02d %.2f시 해 고도 %.1f° 방위 %.0f°  EV %.1f  가시 %.0f km  |  위치 %.1f %.1f %.1f",
                          fpsShow * 1000, rs.x, rs.y, out.x, out.y, mode, r.accumN, r.sky.year, r.sky.month, r.sky.day, r.sky.hour, r.sunInfo.alt, r.sunInfo.az, r.sky.ev100, r.sky.visibilityKm, cam.pos.x, cam.pos.y, cam.pos.z)
+  }
+
+  func present(_ cb: MTLCommandBuffer, _ dst: MTLTexture) {
+    if r.denoiser != nil && r.accumN > 0 {   // 누적 중: 마지막 노이즈 제거 화면 (r.output, 멈춰 있으니 그대로) 위에 누적을 섞음
+      let t = min(1, max(0, (Float(r.accumN) - 128) / 384)); let w = t * t * (3 - 2 * t)
+      r.encodePresent(cb, src: r.output, dst: dst, blend: r.color, weight: w)
+    } else { r.encodePresent(cb, src: r.displaySource, dst: dst) }
   }
 
   func encodeProbe(_ cb: MTLCommandBuffer) {

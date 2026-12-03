@@ -20,11 +20,12 @@ inline float3 agxLook(float3 v, float sat, float3 slope, float3 power) {
 
 struct PostU { uint2 inSize; uint2 outSize; float vignette; float sat; float contrast; float grain; uint frame; uint pad0; uint pad1; uint pad2; };
 
-kernel void present(texture2d<float> src [[texture(0)]], texture2d<float, access::write> dst [[texture(1)]], constant PostU &P [[buffer(0)]], device const float4 *ill [[buffer(1)]], uint2 gid [[thread_position_in_grid]]) {
+kernel void present(texture2d<float> src [[texture(0)]], texture2d<float, access::write> dst [[texture(1)]], texture2d<float> src2 [[texture(2)]], constant PostU &P [[buffer(0)]], device const float4 *ill [[buffer(1)]], uint2 gid [[thread_position_in_grid]]) {
   if (gid.x >= P.outSize.x || gid.y >= P.outSize.y) return;
   constexpr sampler s(filter::linear, address::clamp_to_edge);
   float2 uv = (float2(gid) + 0.5f) / float2(P.outSize);
   float3 c = src.sample(s, uv).rgb;
+  if (P.pad1 != 0u) c = mix(c, src2.sample(s, uv).rgb, as_type<float>(P.pad1));   // 12-03: 멈춘 뒤 노이즈 제거 화면 -> 누적으로 천천히
   // 화이트 밸런스 (카메라 자동 WB 처럼 조명색을 중립으로, 80 %): von Kries, 선형 RGB
   if (P.pad0 == 1u) { dst.write(float4(sqrt(saturate(c / 16.0f)), 1), gid); return; }   // 측정용 선형 출력 (CAU_LIN=1)
   float3 I = max(ill[0].rgb, float3(1e-6f)); float3 wb = luminance(I) / I; c *= mix(float3(1.0f), wb, 0.8f);

@@ -170,11 +170,22 @@ if mode == "rtcap" {
     R.resetHistory = true
   }
   var gt = [Double]()
+  // --stillafter K: K 장 뒤 카메라 멈춤 -> 게임과 같게 36 장 (0.6 초) 노이즈 제거를 잇고 그 뒤 누적. --stillsave a,b 장은 새 방식 (노이즈 제거 화면 + 누적 128 -> 512 섞기) / 옛 방식 (누적 날것) 을 둘 다 저장
+  let still = Int(arg("stillafter") ?? "-1")!, ss = Set((arg("stillsave") ?? "").split(separator: ",").compactMap { Int($0) })
+  let ldr2 = device.makeTexture(descriptor: d)!
   for i in 0..<n {
-    cam.yaw += yr / 60
+    let moving = still < 0 || i < still
+    if moving { cam.yaw += yr / 60 }
+    let acc = !moving && i - still >= 36
+    if !acc { R.accumN = 0 }
     let cb = queue.makeCommandBuffer()!
-    R.encodeFrame(cb, cam: cam, accumulate: false)
-    R.encodePresent(cb, src: R.displaySource, dst: ldr)
+    R.encodeFrame(cb, cam: cam, accumulate: acc)
+    if acc && R.denoiser != nil {
+      let t = min(1, max(0, (Float(R.accumN) - 128) / 384)); let w = t * t * (3 - 2 * t)
+      R.encodePresent(cb, src: R.output, dst: ldr, blend: R.color, weight: w)
+      if ss.contains(i) { R.encodePresent(cb, src: R.color, dst: ldr2) }
+    } else { R.encodePresent(cb, src: R.displaySource, dst: ldr); if ss.contains(i) { R.encodePresent(cb, src: R.displaySource, dst: ldr2) } }
+    if ss.contains(i) { cb.commit(); cb.waitUntilCompleted(); savePNG(ldr, outdir + String(format: "/new_%04d.png", i)); savePNG(ldr2, outdir + String(format: "/old_%04d.png", i)); continue }
     cb.commit(); cb.waitUntilCompleted()
     if i >= 8 { gt.append(cb.gpuEndTime - cb.gpuStartTime) }
     if ns > 0 && i >= n - ns { savePNG(ldr, outdir + String(format: "/f%03d.png", i)) }
@@ -258,6 +269,7 @@ let delegate = AppDelegate(make: {
   if !hwRT { v.renderScale = 0.25; v.displayScale = 0.5; v.maxScale = 0.35; R.realtimeBounces = 1 }   // M1 / M2: 소프트웨어 광선 추적
   if let s = arg("scale") { v.renderScale = Float(s)!; v.autoScale = false }
   v.autoMove = arg("automove") == "1"
+  if let t = arg("autostop") { v.autoStop = Int(t)! }
   if let d = arg("display") { v.displayScale = Float(d)! }
   if let n = arg("autoshot") { v.autoShot = Int(n)!; v.autoPath = arg("out") ?? root.appendingPathComponent("shots/play_auto.png").path }
   return v

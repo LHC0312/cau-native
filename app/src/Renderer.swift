@@ -240,10 +240,11 @@ final class Renderer {
     return min(17, max(1, log2(max(lum, 1e-4) * 100 / 12.5) - exposureComp + log2(key(2000) / max(key(lum), 0.02))))   // 낮 해 아래 ~15, 밤 가로등 ~5
   }
   // HDR (렌더 또는 출력 해상도) → 표시 텍스처
-  func encodePresent(_ cb: MTLCommandBuffer, src: MTLTexture, dst: MTLTexture) {
+  func encodePresent(_ cb: MTLCommandBuffer, src: MTLTexture, dst: MTLTexture, blend: MTLTexture? = nil, weight: Float = 0) {
     post.inSize = SIMD2(UInt32(src.width), UInt32(src.height)); post.outSize = SIMD2(UInt32(dst.width), UInt32(dst.height)); post.frame = frame
     let enc = cb.makeComputeCommandEncoder()!
-    enc.setComputePipelineState(psoPresent); enc.setTexture(src, index: 0); enc.setTexture(dst, index: 1)
+    enc.setComputePipelineState(psoPresent); enc.setTexture(src, index: 0); enc.setTexture(dst, index: 1); enc.setTexture(blend ?? src, index: 2)
+    post.p1 = blend != nil && weight > 0 ? weight.bitPattern : 0   // 섞을 몫 (float 비트)
     post.p0 = ProcessInfo.processInfo.environment["CAU_LIN"] == "1" ? 1 : 0   // 측정용: 선형 HDR 을 sqrt(c / 16) 로 (톤 / WB / 비네팅 없음)
     enc.setBytes(&post, length: MemoryLayout<PostU>.stride, index: 0)
     enc.setBuffer(illBuf, offset: 0, index: 1)
