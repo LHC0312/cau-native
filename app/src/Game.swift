@@ -15,7 +15,7 @@ final class GameView: NSView {
   var velY: Float = 0
   var lastT = CACurrentMediaTime()
   var stillFrames = 0
-  var renderScale: Float = 0.4   // 화면 대비 경로 추적 해상도 (레티나 3200x1800 → 1280x720)
+  var renderScale: Float = 0.333   // 화면 대비 경로 추적 해상도 (레티나 3200x1800 → 1066x600). 12-04 사용자 고름: 0.4 -> 0.333 (출력 2144x1206 으로 2 배 확대, GPU -27 %, GTA6 처럼 낮은 내부 해상도 + 확대)
   var displayScale: Float = 0.67   // 노이즈 제거 출력 = 화면 x 이 값, 그 뒤 MetalFX 공간 확대 (1 이면 끔)
   var ldr: MTLTexture?
   var spatial: MTLFXSpatialScaler?
@@ -32,6 +32,12 @@ final class GameView: NSView {
   var recentGpu = [Double]()   // 최근 60 프레임 GPU 시간
   var gpuErrors = 0, lastAdaptT = CACurrentMediaTime(), lastAdaptN = 0
   var autoScale = true, maxScale: Float = 0.5   // 1~4 키로 배율을 정하면 자동 끔
+  // 12-04 프레임 보간 (사용자 고름 "둘 다 넣기"): 움직이는 동안 진짜 프레임은 틱 둘에 하나 (30 fps), 그 틱에 앞 진짜와 이번 진짜 사이를 MetalFX 로 보간해 먼저 보이고
+  //  다음 틱에 진짜를 보임 (화면 60 fps, 진짜 한 장 늦음). 두 표시는 1/60 초 간격 (present afterMinimumDuration). I 키 / CAU_INTERP=0 = 끔
+  var interpOn = ProcessInfo.processInfo.environment["CAU_INTERP"] != "0"
+  var fi: MTLFXFrameInterpolator?, fiCur: MTLTexture?, fiPrev: MTLTexture?, fiMid: MTLTexture?
+  var fiValid = false      // fiCur 에 앞 진짜 프레임이 있음
+  var fiShowReal = false   // 다음 틱 = 진짜 프레임 보이기 (경로 추적 안 함)
 
   init(frame: NSRect, renderer: Renderer, cam: Camera) {
     r = renderer; self.cam = cam
@@ -56,6 +62,24 @@ final class GameView: NSView {
     let rs = SIMD2(max(32, Int(Float(scr.x) * renderScale)), max(32, Int(Float(scr.y) * renderScale)))
     return (rs, out, scr)
   }
+  func makeInterp(_ rs: SIMD2<Int>, _ out: SIMD2<Int>) {
+    fi = nil; fiValid = false; fiShowReal = false
+    guard interpOn, r.denoiser != nil, MTLFXFrameInterpolatorDescriptor.supportsDevice(r.device) else { return }
+    let fd = MTLFXFrameInterpolatorDescriptor()
+    fd.colorTextureFormat = .rgba16Float; fd.outputTextureFormat = .rgba16Float; fd.depthTextureFormat = .depth32Float; fd.motionTextureFormat = .rg16Float
+    fd.inputWidth = rs.x; fd.inputHeight = rs.y; fd.outputWidth = out.x; fd.outputHeight = out.y
+    guard let f = fd.makeFrameInterpolator(device: r.device) else { log("프레임 보간기 만들기 실패 -> 보간 없이"); return }
+    func t(_ u: MTLTextureUsage) -> MTLTexture { let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba16Float, width: out.x, height: out.y, mipmapped: false); d.usage = u.union([.shaderRead]); d.storageMode = .private; return r.device.makeTexture(descriptor: d)! }
+    fiCur = t(f.colorTextureUsage); fiPrev = t(f.colorTextureUsage); fiMid = t(f.outputTextureUsage.union([.shaderWrite])); fi = f
+  }
+  // HDR -> 화면 (출력 < 화면이면 MetalFX 공간 확대)
+  func toScreen(_ cb: MTLCommandBuffer, _ src: MTLTexture, _ drawable: CAMetalDrawable) {
+    if let sp = spatial, let l = ldr {
+      r.encodePresent(cb, src: src, dst: l)
+      sp.colorTexture = l; sp.outputTexture = drawable.texture; sp.inputContentWidth = l.width; sp.inputContentHeight = l.height
+      sp.encode(commandBuffer: cb)
+    } else { r.encodePresent(cb, src: src, dst: drawable.texture) }
+  }
   func makeSpatial(_ out: SIMD2<Int>, _ scr: SIMD2<Int>) {
     spatial = nil; ldr = nil
     guard out != scr else { return }
@@ -68,7 +92,7 @@ final class GameView: NSView {
 
   @objc func tick() {
     let (rs, out, scr) = sizes()
-    if out != r.outSize || rs != r.renderSize || layerM.drawableSize.width != CGFloat(scr.x) { layerM.drawableSize = CGSize(width: scr.x, height: scr.y); r.resize(render: rs, output: out); makeSpatial(out, scr) }
+    if out != r.outSize || rs != r.renderSize || layerM.drawableSize.width != CGFloat(scr.x) { layerM.drawableSize = CGSize(width: scr.x, height: scr.y); r.resize(render: rs, output: out); makeSpatial(out, scr); makeInterp(rs, out) }
     let now = CACurrentMediaTime(); let dt = Float(min(0.1, now - lastT)); lastT = now
     if autoMove && autoStop > 0 && ticks >= autoStop { autoMove = false; log("자동 회전 멈춤 (틱 \(ticks))") }   // 시험: 멈춘 뒤 화면
     if autoMove { cam.yaw += 0.25 * dt }
@@ -84,20 +108,38 @@ final class GameView: NSView {
     else if now - lastAdaptT > 1.5 {
       let fps = Double(rendered - lastAdaptN) / (now - lastAdaptT); lastAdaptT = now; lastAdaptN = rendered
       let g = recentGpu.sorted(); let gm = g.isEmpty ? 1.0 : g[g.count / 2]
-      if autoScale && fps < 40 && renderScale > 0.16 { renderScale = max(0.15, renderScale * 0.85); log(String(format: "느림 %.0f fps -> 렌더 배율 %.2f", fps, renderScale)) }
-      else if autoScale && fps > 56 && gm < 0.0115 && renderScale < maxScale - 0.005 { renderScale = min(maxScale, renderScale * 1.08); log(String(format: "여유 %.0f fps, GPU %.1f ms -> 렌더 배율 %.2f", fps, gm * 1000, renderScale)) }   // 12-03 '무거움': GPU 를 꽉 채우지 않게 60 fps 에서 GPU 70 % (11.5 ms) 밑일 때만 올림
+      let k = fi != nil ? 0.5 : 1.0   // 보간 중엔 진짜 프레임 목표 30 fps (GPU 예산 33 ms 의 70 % = 23 ms)
+      if autoScale && fps < 40 * k && renderScale > 0.16 { renderScale = max(0.15, renderScale * 0.85); log(String(format: "느림 %.0f fps -> 렌더 배율 %.2f", fps, renderScale)) }
+      else if autoScale && fps > 56 * k && gm < 0.0115 / k && renderScale < maxScale - 0.005 { renderScale = min(maxScale, renderScale * 1.08); log(String(format: "여유 %.0f fps, GPU %.1f ms -> 렌더 배율 %.2f", fps, gm * 1000, renderScale)) }   // 12-03 '무거움': GPU 를 꽉 채우지 않게 60 fps 에서 GPU 70 % (11.5 ms) 밑일 때만 올림
     }
     if !accumulate && r.accumN > 0 { r.accumN = 0 }
     // 12-03 '무거움': 멈춰서 누적이 1024 장 (기준 화질) 에 닿거나 창이 안 보이면 더 그리지 않음 (GPU 쉼)
     if accumulate && r.accumN >= 1024 { return }
     if let w = window, !w.occlusionState.contains(.visible) { return }
+    let useFI = fi != nil && !accumulate && r.accumN == 0
+    if !useFI { fiValid = false; fiShowReal = false }
+    if useFI && fiShowReal {   // 보간 둘째 틱: 경로 추적 없이 진짜 프레임 (fiCur) 만 보임
+      guard let drawable = layerM.nextDrawable(), let cb = r.queue.makeCommandBuffer() else { return }
+      toScreen(cb, fiCur!, drawable); cb.present(drawable, afterMinimumDuration: 1.0 / 60); cb.commit(); fiShowReal = false; ticks += 1; return
+    }
     guard inflight.wait(timeout: .now()) == .success else { return }
     guard let drawable = layerM.nextDrawable(), let cb = r.queue.makeCommandBuffer() else { inflight.signal(); return }
     // 발밑 / 앞 질의 (결과는 다음 프레임에 씀)
     encodeProbe(cb)
     r.encodeFrame(cb, cam: cam, accumulate: accumulate)
     if r.autoExposure { r.encodeMeter(cb) }
-    if let sp = spatial, let l = ldr {
+    if useFI, let f = fi, let cur = fiCur, let prev = fiPrev, let mid = fiMid {
+      let bl = cb.makeBlitCommandEncoder()!; bl.copy(from: cur, to: prev); bl.copy(from: r.output, to: cur); bl.endEncoding()
+      if fiValid {   // 앞 진짜 (prev) 와 이번 진짜 (cur) 사이를 보간해 먼저 보이고, 다음 틱에 진짜
+        f.colorTexture = cur; f.prevColorTexture = prev; f.depthTexture = r.depth; f.motionTexture = r.motion; f.outputTexture = mid
+        f.motionVectorScaleX = 1; f.motionVectorScaleY = 1; f.deltaTime = 2.0 / 60; f.nearPlane = 0.05; f.farPlane = 2e5
+        f.fieldOfView = cam.fovY * 180 / .pi; f.aspectRatio = Float(rs.x) / Float(rs.y); f.jitterOffsetX = r.U.jitter.x; f.jitterOffsetY = r.U.jitter.y
+        f.shouldResetHistory = false; f.isDepthReversed = true
+        f.encode(commandBuffer: cb)
+        toScreen(cb, mid, drawable); fiShowReal = true
+      } else { toScreen(cb, cur, drawable) }
+      fiValid = true
+    } else if let sp = spatial, let l = ldr {
       present(cb, l)
       sp.colorTexture = l; sp.outputTexture = drawable.texture; sp.inputContentWidth = l.width; sp.inputContentHeight = l.height
       sp.encode(commandBuffer: cb)
@@ -109,7 +151,7 @@ final class GameView: NSView {
           log(String(format: "창 시험: 틱 %d, 그린 프레임 %d (%.1f fps 평균), GPU 가운데 %.1f ms (p90 %.1f), 화면 %dx%d, 노이즈 제거 출력 %dx%d, 렌더 %dx%d, 움직임 %@ → %@", self.ticks, self.rendered, Double(self.rendered - 60) / el, gt.isEmpty ? 0 : gt[gt.count / 2] * 1000, gt.isEmpty ? 0 : gt[gt.count * 9 / 10] * 1000, tex.width, tex.height, out.x, out.y, rs.x, rs.y, self.autoMove ? "켬" : "끔", path)); exit(0) } }
     }
     if ticks > 5 { frameTimes.append(Double(dt)) }
-    cb.present(drawable)
+    if useFI { cb.present(drawable, afterMinimumDuration: 1.0 / 60) } else { cb.present(drawable) }
     let t0 = now
     cb.addCompletedHandler { [weak self] c in
       guard let self else { return }
@@ -127,7 +169,7 @@ final class GameView: NSView {
       self.inflight.signal(); _ = t0
     }
     cb.commit()
-    let mode = (walk ? "걷기" : "날기") + String(format: " 출력 x%.2f", displayScale)
+    let mode = (walk ? "걷기" : "날기") + String(format: " 출력 x%.2f", displayScale) + (fi != nil ? " 보간" : "")
     hud.stringValue = String(format: "GPU %.1f ms  렌더 %dx%d → %dx%d  %@  누적 %d  |  %04d-%02d-%02d %.2f시 해 고도 %.1f° 방위 %.0f°  EV %.1f  가시 %.0f km  |  위치 %.1f %.1f %.1f",
                          fpsShow * 1000, rs.x, rs.y, out.x, out.y, mode, r.accumN, r.sky.year, r.sky.month, r.sky.day, r.sky.hour, r.sunInfo.alt, r.sunInfo.az, r.sky.ev100, r.sky.visibilityKm, cam.pos.x, cam.pos.y, cam.pos.z)
   }
@@ -211,6 +253,7 @@ final class GameView: NSView {
     case ",": r.sky.visibilityKm = max(2, r.sky.visibilityKm / 1.25); r.accumN = 0
     case ".": r.sky.visibilityKm = min(200, r.sky.visibilityKm * 1.25); r.accumN = 0
     case "1": renderScale = 0.333; autoScale = false; case "2": renderScale = 0.5; autoScale = false; case "3": renderScale = 0.75; autoScale = false; case "4": renderScale = 1.0; autoScale = false
+    case "i": interpOn.toggle(); makeInterp(r.renderSize, r.outSize); log("프레임 보간 " + (fi != nil ? "켬" : "끔"))
     case "9": displayScale = displayScale < 0.999 ? 1.0 : 0.67
     case "b": r.maxBounces = r.maxBounces >= 6 ? 1 : r.maxBounces + 1; r.accumN = 0
     case "p": print(String(format: "pose %.3f,%.3f,%.3f,%.4f,%.4f,%.2f", cam.pos.x, cam.pos.y, cam.pos.z, cam.yaw, cam.pitch, cam.fovY * 180 / .pi))
