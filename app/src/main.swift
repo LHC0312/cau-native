@@ -19,8 +19,8 @@ guard device.supportsRaytracing else { log("광선 추적을 지원하지 않는
 let queue = device.makeCommandQueue()!
 let hwRT = device.supportsFamily(.apple9) && ProcessInfo.processInfo.environment["CAU_NOHWRT"] != "1"   // 12-03: 하드웨어 광선 추적 = M3 (Apple9) 이상. M1 / M2 는 소프트웨어 (몇 배 느림)
 log(String(format: "GPU: %@, 하드웨어 광선 추적 %@, GPU 메모리 한도 %.1f GB, 기기 메모리 %.0f GB", device.name, hwRT ? "있음" : "없음 (M1/M2: 낮은 품질로 시작)", Double(device.recommendedMaxWorkingSetSize) / 1e9, Double(ProcessInfo.processInfo.physicalMemory) / 1e9))
-TreeGen.density = Float(arg("treedensity") ?? (device.recommendedMaxWorkingSetSize < 12_000_000_000 ? "0.5" : "1"))!   // 12-03: 8 GB / 16 GB Mac (GPU 한도 < 12 GB) 은 잎 절반 (잎 넓이 같음)
-if TreeGen.density < 1 { log(String(format: "잎 밀도 %.2f (GPU 메모리 한도가 작은 기기)", TreeGen.density)) }
+TreeGen.density = Float(arg("treedensity") ?? "0.5")!   // 12-03: 모든 기기 잎 / 솔잎 절반 (잎 하나를 키워 잎 넓이 같음). tw6 / 연못 같은 시점 차이 거의 없고 세계 GPU 5.5 -> 3.6 GB (사용자: "거의 차이가 없으면 이정도는 아예 줄이자"). --treedensity 1 = 옛 밀도
+if TreeGen.density != 1 { log(String(format: "잎 밀도 %.2f", TreeGen.density)) }
 let texLib = TextureLib(device: device, root: root, table: root.appendingPathComponent("data/materials.json"))
 let worldDir = arg("world")
 var classMapTex: MTLTexture? = nil
