@@ -38,6 +38,13 @@ final class GameView: NSView {
   var fi: MTLFXFrameInterpolator?, fiCur: MTLTexture?, fiPrev: MTLTexture?, fiMid: MTLTexture?
   var fiValid = false      // fiCur 에 앞 진짜 프레임이 있음
   var fiShowReal = false   // 다음 틱 = 진짜 프레임 보이기 (경로 추적 안 함)
+  // 12-04 메뉴 / 설정 (Menu.swift)
+  var pauseMenu: MenuOverlay?
+  var lookSens: Float = 0.0022
+  var qualityIndex = 0          // 0 자동, 1~4 고정 (GameSettings.qualityScales)
+  var autoStartScale: Float = 0.333
+  var redrawOnce = false        // 메뉴가 열린 동안 설정을 바꾸면 한 장만 다시 그림
+  var menuTest = -1
 
   init(frame: NSRect, renderer: Renderer, cam: Camera) {
     r = renderer; self.cam = cam
@@ -90,14 +97,54 @@ final class GameView: NSView {
     spatial = sd.makeSpatialScaler(device: r.device)
   }
 
+  func setQuality(_ i: Int) {
+    qualityIndex = i; GameSettings.set("quality", i)
+    if i == 0 { autoScale = true; renderScale = autoStartScale } else { autoScale = false; renderScale = GameSettings.qualityScales[i] }
+    redrawOnce = true
+  }
+  // 저장된 설정 (메뉴에서 바꾼 것). skipTime = 명령줄 --time 이 있으면 시각은 그대로
+  func applySaved(skipTime: Bool) {
+    autoStartScale = renderScale
+    let q: Int = GameSettings.get("quality", 0); if q > 0 && q < GameSettings.qualityScales.count { qualityIndex = q; autoScale = false; renderScale = GameSettings.qualityScales[q] }
+    interpOn = GameSettings.get("interp", interpOn)
+    displayScale = Float(GameSettings.get("display", Double(displayScale)))
+    cam.fovY = Float(GameSettings.get("fov", Double(cam.fovY * 180 / .pi))) * .pi / 180
+    lookSens = Float(GameSettings.get("sens", 1.0)) * 0.0022
+    if !skipTime { r.sky.hour = GameSettings.get("hour", r.sky.hour) }
+    r.season = GameSettings.get("season", r.season); r.forceNight = GameSettings.get("night", r.forceNight)
+    r.sky.cloudCover = Float(GameSettings.get("clouds", Double(r.sky.cloudCover))); r.sky.visibilityKm = Float(GameSettings.get("vis", Double(r.sky.visibilityKm)))
+    r.exposureComp = Float(GameSettings.get("evcomp", Double(r.exposureComp)))
+    hud.isHidden = !GameSettings.get("hud", true)
+  }
+  func openMenu() {
+    guard pauseMenu == nil else { return }
+    release(); keys.removeAll()
+    let m = MenuOverlay(game: self); m.frame = bounds; addSubview(m); pauseMenu = m
+  }
+  func closeMenu(capture: Bool) {
+    pauseMenu?.removeFromSuperview(); pauseMenu = nil; lastT = CACurrentMediaTime(); lastMove = lastT
+    if capture { captured = true; NSCursor.hide(); CGAssociateMouseAndMouseCursorPosition(0) }
+    window?.makeFirstResponder(self)
+  }
+
   @objc func tick() {
+    if menuTest >= 0 && ticks == 90 {   // 시험: 메뉴 페이지를 열고 창 전체 (게임 화면 + 메뉴) 를 PNG 로 저장하고 끝냄 (--menutest 0/1/2)
+      openMenu(); pauseMenu?.page = menuTest; pauseMenu?.build(); ticks += 1
+      DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [self] in
+        let cv = window!.contentView!; let rep = cv.bitmapImageRepForCachingDisplay(in: cv.bounds)!; cv.cacheDisplay(in: cv.bounds, to: rep)
+        try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: autoPath))   // AppKit 층만 (Metal 화면은 안 담길 수 있음)
+        log("메뉴 시험 저장 \(autoPath)"); exit(0)
+      }
+    }
+    if pauseMenu != nil && !redrawOnce { lastT = CACurrentMediaTime(); return }   // 메뉴: 그리지 않음 (마지막 화면 그대로, GPU 쉼)
     let (rs, out, scr) = sizes()
     if out != r.outSize || rs != r.renderSize || layerM.drawableSize.width != CGFloat(scr.x) { layerM.drawableSize = CGSize(width: scr.x, height: scr.y); r.resize(render: rs, output: out); makeSpatial(out, scr); makeInterp(rs, out) }
     let now = CACurrentMediaTime(); let dt = Float(min(0.1, now - lastT)); lastT = now
     if autoMove && autoStop > 0 && ticks >= autoStop { autoMove = false; log("자동 회전 멈춤 (틱 \(ticks))") }   // 시험: 멈춘 뒤 화면
     if autoMove { cam.yaw += 0.25 * dt }
     r.sky.wind += dt * 0.0023   // 구름이 바람 따라 흐름 (2.3 m/s, findings KMA 값과 같은 크기, 높은 구름 바람은 더 셈 — 어림)
-    let moved = update(dt) || autoMove
+    let moved = (pauseMenu == nil ? update(dt) : false) || autoMove || redrawOnce
+    if redrawOnce { redrawOnce = false; fiValid = false }
     if moved { stillFrames = 0; r.accumN = 0; lastMove = now } else { stillFrames += 1 }
     // 0.3 s 넘게 멈추면 누적 (경로 추적 기준 화질로 수렴)
     // 12-03: 멈추자마자 누적 날것 (1~수십 장) 을 보여 자글거렸음 (사용자 "조금이라도 멈추면 자글거려") -> 0.6 초는 노이즈 제거를 이어 깨끗한 화면을 만들고,
@@ -239,6 +286,8 @@ final class GameView: NSView {
 
   var r_ac = 0
   override func keyDown(with e: NSEvent) {
+    if e.keyCode == 53 { if pauseMenu != nil { closeMenu(capture: true) } else { openMenu() }; return }   // Esc = 멈춤 메뉴 / 닫기
+    if pauseMenu != nil { return }
     keys.insert(e.keyCode)
     switch e.charactersIgnoringModifiers ?? "" {
     case "f": walk.toggle(); velY = 0
@@ -259,17 +308,16 @@ final class GameView: NSView {
     case "p": print(String(format: "pose %.3f,%.3f,%.3f,%.4f,%.4f,%.2f", cam.pos.x, cam.pos.y, cam.pos.z, cam.yaw, cam.pitch, cam.fovY * 180 / .pi))
     default: break
     }
-    if e.keyCode == 53 { release() }
   }
   override func keyUp(with e: NSEvent) { keys.remove(e.keyCode) }
   override func flagsChanged(with e: NSEvent) { if e.modifierFlags.contains(.shift) { keys.insert(56) } else { keys.remove(56) } }
-  override func mouseDown(with e: NSEvent) { if !captured { captured = true; NSCursor.hide(); CGAssociateMouseAndMouseCursorPosition(0) } }
+  override func mouseDown(with e: NSEvent) { if pauseMenu == nil && !captured { captured = true; NSCursor.hide(); CGAssociateMouseAndMouseCursorPosition(0) } }
   func release() { if captured { captured = false; NSCursor.unhide(); CGAssociateMouseAndMouseCursorPosition(1) } }
   override func mouseMoved(with e: NSEvent) { look(e) }
   override func mouseDragged(with e: NSEvent) { look(e) }
   func look(_ e: NSEvent) {
     guard captured else { return }
-    cam.yaw += Float(e.deltaX) * 0.0022; cam.pitch = max(-1.5, min(1.5, cam.pitch - Float(e.deltaY) * 0.0022))
+    cam.yaw += Float(e.deltaX) * lookSens; cam.pitch = max(-1.5, min(1.5, cam.pitch - Float(e.deltaY) * lookSens))
     r.accumN = 0; stillFrames = 0; lastMove = CACurrentMediaTime()
   }
   override func scrollWheel(with e: NSEvent) { cam.fovY = max(10 * .pi / 180, min(100 * .pi / 180, cam.fovY - Float(e.scrollingDeltaY) * 0.002)); r.accumN = 0; lastMove = CACurrentMediaTime() }

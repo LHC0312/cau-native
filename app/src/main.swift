@@ -306,10 +306,12 @@ let delegate = AppDelegate(make: {
   let v = GameView(frame: NSRect(x: 0, y: 0, width: 1600, height: 900), renderer: R, cam: initialCamera())
   R.post.grain = Float(arg("grain") ?? "0")!   // 12-03: 게임은 낟알 끔 (매 프레임 바뀌는 잡음이 자글거림으로 보임). 사진 (shot) 은 그대로
   if !hwRT { v.renderScale = 0.25; v.displayScale = 0.5; v.maxScale = 0.35; R.realtimeBounces = 1 }   // M1 / M2: 소프트웨어 광선 추적
+  v.applySaved(skipTime: arg("time") != nil)   // 12-04 메뉴에서 저장한 설정 (명령줄이 이김)
   if let s = arg("scale") { v.renderScale = Float(s)!; v.autoScale = false }
   v.autoMove = arg("automove") == "1"
   if let t = arg("autostop") { v.autoStop = Int(t)! }
   if let d = arg("display") { v.displayScale = Float(d)! }
+  if let n = arg("menutest") { v.menuTest = Int(n)!; v.autoPath = arg("out") ?? root.appendingPathComponent("shots/menu.png").path }
   if let n = arg("autoshot") { v.autoShot = Int(n)!; v.autoPath = arg("out") ?? root.appendingPathComponent("shots/play_auto.png").path }
   return v
 })
