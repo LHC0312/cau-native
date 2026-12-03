@@ -333,6 +333,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     window.title = "CAU — 실시간 경로 추적"; window.contentView = v; window.acceptsMouseMovedEvents = true; window.center(); window.makeKeyAndOrderFront(nil)
     window.makeFirstResponder(v)
     NSApp.activate(ignoringOtherApps: true)
+    UpdateCheck.run()   // 12-04: 새 판 알림 (Update.swift)
   }
   func applicationShouldTerminateAfterLastWindowClosed(_ s: NSApplication) -> Bool { true }
 }
