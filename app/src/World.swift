@@ -38,6 +38,7 @@ final class World {
   var origin = SIMD2<Float>(0, 0)   // 맵 틀 → 사이트 틀: (x - cx, z - cz)
   var stats = ""
   var proxyInfo = ""
+  var upTimes = ""
 
   init(device: MTLDevice, dir: URL, queue: MTLCommandQueue, extra: (MeshBuilder, World) throws -> Void) throws {
     self.device = device
@@ -157,17 +158,19 @@ final class World {
       if made[o.geo] == nil {
         let G = B.geos[o.geo]
         var lo = SIMD3<Float>(repeating: .infinity), hi = -lo, area: Float = 0, csum = SIMD3<Float>(0, 0, 0), cn: Float = 0
-        for gr in G.groups where gr.mat == 1 {
-          var k = gr.indexOffset
-          while k + 2 < gr.indexOffset + gr.count {
-            let ii = (0..<3).map { Int(B.idx[k + $0]) + G.vertexBase }
-            let P = ii.map { SIMD3(B.pos[$0 * 3], B.pos[$0 * 3 + 1], B.pos[$0 * 3 + 2]) }
-            for q in P { lo = simd_min(lo, q); hi = simd_max(hi, q) }
-            area += 0.5 * length(cross(P[1] - P[0], P[2] - P[0]))
-            if k % 30 == gr.indexOffset % 30 { csum += dec(B.attrs[ii[0]].col); cn += 1 }
-            k += 3
+        B.idx.withUnsafeBufferPointer { IX in B.pos.withUnsafeBufferPointer { PS in   // 12-04: 삼각형마다 배열 두 개를 만들던 것을 없앰 (같은 계산 차례, 대용 수관 1.03 -> 0.14 s)
+          for gr in G.groups where gr.mat == 1 {
+            var k = gr.indexOffset
+            while k + 2 < gr.indexOffset + gr.count {
+              let i0 = Int(IX[k]) + G.vertexBase, i1 = Int(IX[k + 1]) + G.vertexBase, i2 = Int(IX[k + 2]) + G.vertexBase
+              let p0 = SIMD3(PS[i0 * 3], PS[i0 * 3 + 1], PS[i0 * 3 + 2]), p1 = SIMD3(PS[i1 * 3], PS[i1 * 3 + 1], PS[i1 * 3 + 2]), p2 = SIMD3(PS[i2 * 3], PS[i2 * 3 + 1], PS[i2 * 3 + 2])
+              lo = simd_min(lo, p0); hi = simd_max(hi, p0); lo = simd_min(lo, p1); hi = simd_max(hi, p1); lo = simd_min(lo, p2); hi = simd_max(hi, p2)
+              area += 0.5 * length(cross(p1 - p0, p2 - p0))
+              if k % 30 == gr.indexOffset % 30 { csum += dec(B.attrs[i0].col); cn += 1 }
+              k += 3
+            }
           }
-        }
+        } }
         if !(area > 0) { continue }
         let c = (lo + hi) / 2, r = simd_max((hi - lo) / 2 * 0.9, SIMD3(repeating: 0.05))
         let vol = 4 / 3 * Float.pi * r.x * r.y * r.z
@@ -187,7 +190,9 @@ final class World {
   }
 
   func upload(_ B: MeshBuilder, queue: MTLCommandQueue) throws {
+    let tu0 = Date()
     _ = addTreeProxies(B)
+    let tu1 = Date()
     var subs = [SubMesh](), insts = [InstData](), raws = [RawInstance](), mats = [Material]()
     var geoSubBase = [Int](repeating: -1, count: B.geos.count), usedGeo = [Int](repeating: -1, count: B.geos.count), blasGeo = [Int]()
     func addInst(_ M: simd_float4x4, _ o: ObjRec, _ sb: Int, _ mb: Int, _ i: Int) {
@@ -215,6 +220,7 @@ final class World {
     if ProcessInfo.processInfo.environment["CAU_INSTLIST"] == "1" { var i = 0; for o in B.objs { print("INST \(i) \(o.xforms.count) \(o.name)"); i += o.xforms.count } }   // 측정용: 인스턴스 번호 -> 물체 이름
     func buf<T>(_ a: [T]) -> MTLBuffer { a.withUnsafeBytes { device.makeBuffer(bytes: $0.baseAddress!, length: max($0.count, 16), options: .storageModeShared)! } }
     posBuf = buf(B.pos); attrBuf = buf(B.attrs); idxBuf = buf(B.idx); subBuf = buf(subs); instBuf = buf(insts); matBuf = buf(mats)
+    let tu2 = Date()
     var descs = [MTLPrimitiveAccelerationStructureDescriptor](); var tris = 0
     for gi in blasGeo {
       let G = B.geos[gi]
@@ -244,6 +250,7 @@ final class World {
       enc.endEncoding(); cb.commit(); cb.waitUntilCompleted()
       i = j
     }
+    let tu3 = Date()
     // 12-03: BLAS 압축 (copyAndCompact): 메모리 3.4 -> 1.9 GB 지만 M4 Pro 게임에서 GPU 가 두 배 느려짐 (68 -> 34 fps, 같은 시점 잼) -> 기본 끔, CAU_COMPACT=1 로 켬
     var compactInfo = ""
     let estBytes = B.pos.count * 4 + B.attrs.count * 24 + B.idx.count * 4 + heapSize
@@ -278,6 +285,7 @@ final class World {
     let cb = queue.makeCommandBuffer()!, enc = cb.makeAccelerationStructureCommandEncoder()!
     enc.build(accelerationStructure: tlas, descriptor: td, scratchBuffer: sb, scratchBufferOffset: 0)
     enc.endEncoding(); cb.commit(); cb.waitUntilCompleted()
+    upTimes = String(format: "올리기: 대용 수관 %.2f, 인스턴스 / 버퍼 %.2f, BLAS %.2f, TLAS %.2f s", tu1.timeIntervalSince(tu0), tu2.timeIntervalSince(tu1), tu3.timeIntervalSince(tu2), Date().timeIntervalSince(tu3))   // 12-04 세계 짓기 시간 나눠 보기
     let mb = Double(B.pos.count * 4 + B.attrs.count * 24 + B.idx.count * 4 + heapSize + ts.accelerationStructureSize) / 1e6
     gpuBytes = Int(mb * 1e6)
     _ = compactInfo

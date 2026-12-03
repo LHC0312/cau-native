@@ -442,6 +442,9 @@ enum Lawn {
     if let pd = try? Data(contentsOf: URL(fileURLWithPath: CG_ROOT + "/native/data/ground_marks.json")), let PJ = try? JSONSerialization.jsonObject(with: pd) as? [String: Any], let PT = PJ["patches"] as? [[String: Any]] {
       for pt in PT where (pt["mat"] as? String) == "lawn" && (pt["draw"] as? Bool ?? true) { if let poly = pt["poly"] as? [[Double]], let y = pt["y"] as? Double { lawnPatches.append((poly.map { SIMD2(Float($0[0]), Float($0[1])) }, Float(y))) } }
     }
+    let soft: Set<String> = ["lawn", "forest_floor", "shrub_bed", "topiary", "bare_soil", "soil"]   // 12-04: 칸마다 새로 만들던 것을 밖으로 (같은 값)
+    let noRing = ProcessInfo.processInfo.environment["CAU_LAWNRING"] == "0"   // 12-04: 칸마다 환경 변수를 읽어 (사전 통째 새로 만듦) 잔디 짓기 1.5 s 의 94 % 였음
+    let lawnBox = lawnPatches.map { ($0.0.reduce(SIMD2<Float>(repeating: .infinity)) { simd_min($0, $1) }, $0.0.reduce(SIMD2<Float>(repeating: -.infinity)) { simd_max($0, $1) }) }
     var xf = [simd_float4x4]()
     var z = G.z0 + 1
     while z < G.z0 + Float(G.nz) - 2 {
@@ -452,7 +455,6 @@ enum Lawn {
         func isLawn(_ x: Float, _ z: Float) -> Bool { (CampusGround.lawnOK(x, z) ?? (Campus.classAt(x, z) == 5 && !Roads.onRoad(x, z) && Surround.surfaceLo(x, z) == nil && !Precise.covers(x, z))) && !SoccerField.inside(x, z) }   // 310 둘레 층 면 (계단 / 포장) 위는 뺌 (pano16366 짝 r35: 계단 디딤판에 풀잎)
         if isLawn(jx, jz) {
           // 조각 (1.6 m, 돌리면 반지름 1.13) 이 잔디 밖으로 넘치면 줄임: 잔디판 사이 좁은 돌길 위로 풀잎이 났음 (11-19 정문 광장, VR pano11837 은 길이 깨끗)
-          let soft: Set<String> = ["lawn", "forest_floor", "shrub_bed", "topiary", "bare_soil", "soil"]
           func hard(_ x: Float, _ z: Float) -> Bool {   // 단단한 면 (포장 / 길 / 계단) 만 막음. 타일 윗면 격자가 빈 칸 / 옛 분류 지도의 나무 칸은 막지 않음
             if let m = CampusGround.topMat(x, z) { if !soft.contains(m) && dbgLawn { hardHits[m, default: 0] += 1 }; return !soft.contains(m) }
             if CampusGround.loaded && CampusGround.covered(x, z) { return false }
@@ -464,7 +466,7 @@ enum Lawn {
             let sc = rng.r(0.85, 1.2) * tall; M = M * simd_float4x4(diagonal: SIMD4(fs, sc, fs, 1))
             var gy = Campus.height(G, cx, cz)
             if let m = CampusGround.topMat(cx, cz), soft.contains(m), let sy = CampusGround.surface(cx, cz), abs(sy - gy) < 3 { gy = sy }   // 12-02: 타일 윗면 위 (tile_edits 로 지은 섬 / 둑 면은 옛 땅보다 0.3~0.7 m 높아 풀이 묻혔음)
-            for (pg, py) in lawnPatches where GroundZones.inside(SIMD2(cx, cz), pg) { gy = max(gy, py) }   // 잔디 땅 판 (ground_marks mat lawn) 위: 옛 땅은 판 - 5 cm 라 풀잎 반이 판 밑에 묻혔음 (11-24 203 남쪽 잔디)
+            for (k, (pg, py)) in lawnPatches.enumerated() where all(SIMD2(cx, cz) .>= lawnBox[k].0) && all(SIMD2(cx, cz) .<= lawnBox[k].1) && GroundZones.inside(SIMD2(cx, cz), pg) { gy = max(gy, py) }   // 12-04: 테두리 상자로 먼저 거름 (결과 같음, 세계 짓기 시간)   // 잔디 땅 판 (ground_marks mat lawn) 위: 옛 땅은 판 - 5 cm 라 풀잎 반이 판 밑에 묻혔음 (11-24 203 남쪽 잔디)
             M.columns.3 = SIMD4(cx, gy, cz, 1)
             xf.append(M)
           }
@@ -473,7 +475,7 @@ enum Lawn {
             // 숲 바닥: 1.6 m 네모 조각을 통째로 깔면 조각 가장자리가 곧은 줄무늬로 보였음 (11-19 Z13 기숙사 숲) -> 작은 풀 포기 (0.25~0.5 배) 몇 개를 흩뿌림
             for _ in 0..<3 { let cx = jx + rng.r(-0.7, 0.7), cz = jz + rng.r(-0.7, 0.7); if rng.f() < 0.6 && !hard(cx, cz) { put(cx, cz, rng.r(0.2, 0.4), tall: rng.r(1.8, 3.2)) } }   // 안 깎은 풀 (키 10~35 cm, 어림)
           }
-          else if ProcessInfo.processInfo.environment["CAU_LAWNRING"] == "0" || ringOK(jx, jz, 1.13) { put(jx, jz, 1) }
+          else if noRing || ringOK(jx, jz, 1.13) { put(jx, jz, 1) }
           else {
             for oz in [-0.4, 0, 0.4] as [Float] { for ox in [-0.4, 0, 0.4] as [Float] {   // 3 x 3 작은 조각 (0.64 m, 안 되면 0.32 m)
               let cx = jx + ox, cz = jz + oz

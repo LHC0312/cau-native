@@ -33,6 +33,7 @@ struct SkySettings {
 
 final class Renderer {
   static let perf: UInt32 = UInt32(ProcessInfo.processInfo.environment["CAU_PERF"] ?? "0") ?? 0   // 성능 시험 깃발 (1 = 캐시 모드 둘째 표면 질감 생략, 2 = 캐시 갱신 생략)
+  static let linOut = ProcessInfo.processInfo.environment["CAU_LIN"] == "1"
   static let dbg: UInt32 = UInt32(ProcessInfo.processInfo.environment["CAU_DBG"] ?? "0") ?? 0
   let device: MTLDevice, queue: MTLCommandQueue
   let world: World
@@ -258,7 +259,7 @@ final class Renderer {
     let enc = cb.makeComputeCommandEncoder()!
     enc.setComputePipelineState(psoPresent); enc.setTexture(src, index: 0); enc.setTexture(dst, index: 1); enc.setTexture(blend ?? src, index: 2)
     post.p1 = blend != nil && weight > 0 ? weight.bitPattern : 0   // 섞을 몫 (float 비트)
-    post.p0 = ProcessInfo.processInfo.environment["CAU_LIN"] == "1" ? 1 : 0   // 측정용: 선형 HDR 을 sqrt(c / 16) 로 (톤 / WB / 비네팅 없음)
+    post.p0 = Renderer.linOut ? 1 : 0   // 측정용: 선형 HDR 을 sqrt(c / 16) 로 (톤 / WB / 비네팅 없음)
     enc.setBytes(&post, length: MemoryLayout<PostU>.stride, index: 0)
     enc.setBuffer(illBuf, offset: 0, index: 1)
     enc.dispatchThreads(MTLSize(width: dst.width, height: dst.height, depth: 1), threadsPerThreadgroup: MTLSize(width: 8, height: 8, depth: 1))

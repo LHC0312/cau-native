@@ -17,19 +17,30 @@ final class TextureLib {
 
   init(device: MTLDevice, root: URL, table: URL) {
     guard let d = try? Data(contentsOf: table), let J = try? JSONSerialization.jsonObject(with: d) as? [String: Any], let S = J["sets"] as? [String: [String: Any]] else { log("재질 표 없음"); return }
-    let loader = MTKTextureLoader(device: device)
     let t0 = Date()
-    for (name, v) in S.sorted(by: { $0.key < $1.key }) {
-      guard let dir = v["dir"] as? String else { continue }
-      let url = dir.hasPrefix("/") ? URL(fileURLWithPath: dir) : root.appendingPathComponent(dir)
-      let files = (try? FileManager.default.contentsOfDirectory(atPath: url.path)) ?? []
-      func find(_ keys: [String]) -> URL? { for k in keys { if let f = files.first(where: { $0.lowercased().contains(k) && ($0.hasSuffix(".jpg") || $0.hasSuffix(".png")) }) { return url.appendingPathComponent(f) } }; return nil }
-      guard let cU = find(["_color", "color", "diff"]), let nU = find(["normalgl", "normal_gl", "nor_gl"]), let rU = find(["roughness", "rough"]) else { log("재질 \(name): 파일 없음 \(url.path)"); continue }
-      func load(_ u: URL, srgb: Bool) -> MTLTexture? {
-        try? loader.newTexture(URL: u, options: [.generateMipmaps: true, .SRGB: srgb, .textureStorageMode: MTLStorageMode.private.rawValue, .textureUsage: MTLTextureUsage.shaderRead.rawValue])
+    // 12-04 세계 짓기 시간: 묶음마다 따로 (읽기 + mip + 평균) -> 8 스레드로 나눠 읽고 이름 차례대로 붙임 (결과 같음)
+    let sets = S.sorted(by: { $0.key < $1.key })
+    var res = [(MTLTexture, MTLTexture, MTLTexture, SIMD3<Float>, SIMD3<Float>)?](repeating: nil, count: sets.count)
+    let lock = NSLock()
+    DispatchQueue.concurrentPerform(iterations: min(8, max(1, sets.count))) { t in
+      let loader = MTKTextureLoader(device: device)
+      var k = t; while k < sets.count { defer { k += 8 }
+        let (name, v) = sets[k]
+        guard let dir = v["dir"] as? String else { continue }
+        let url = dir.hasPrefix("/") ? URL(fileURLWithPath: dir) : root.appendingPathComponent(dir)
+        let files = (try? FileManager.default.contentsOfDirectory(atPath: url.path)) ?? []
+        func find(_ keys: [String]) -> URL? { for k in keys { if let f = files.first(where: { $0.lowercased().contains(k) && ($0.hasSuffix(".jpg") || $0.hasSuffix(".png")) }) { return url.appendingPathComponent(f) } }; return nil }
+        guard let cU = find(["_color", "color", "diff"]), let nU = find(["normalgl", "normal_gl", "nor_gl"]), let rU = find(["roughness", "rough"]) else { log("재질 \(name): 파일 없음 \(url.path)"); continue }
+        func load(_ u: URL, srgb: Bool) -> MTLTexture? {
+          try? loader.newTexture(URL: u, options: [.generateMipmaps: true, .SRGB: srgb, .textureStorageMode: MTLStorageMode.private.rawValue, .textureUsage: MTLTextureUsage.shaderRead.rawValue])
+        }
+        guard let c = load(cU, srgb: true), let n = load(nU, srgb: false), let r = load(rU, srgb: false) else { log("재질 \(name): 읽기 실패"); continue }
+        let mc = TextureLib.meanLinear(cU, srgb: true), mr = TextureLib.meanLinear(rU, srgb: false)
+        lock.lock(); res[k] = (c, n, r, mc, mr); lock.unlock()
       }
-      guard let c = load(cU, srgb: true), let n = load(nU, srgb: false), let r = load(rU, srgb: false) else { log("재질 \(name): 읽기 실패"); continue }
-      let mc = TextureLib.meanLinear(cU, srgb: true), mr = TextureLib.meanLinear(rU, srgb: false)
+    }
+    for (k, (name, v)) in sets.enumerated() {
+      guard let (c, n, r, mc, mr) = res[k] else { continue }
       let tile = Float(v["tile"] as? Double ?? 2), ns = Float(v["normal"] as? Double ?? 1), chroma = Float(v["chroma"] as? Double ?? 1)   // chroma: 질감 결의 색조 변화를 남기는 몫 (1 = 채널마다 그대로, 0 = 밝기 결만)
       names.append(name); textures += [c, n, r]
       gpu.append(TexSetGPU(mean: SIMD4(mc, 1), params: SIMD4(tile, max(mr.x, 0.02), ns, chroma), albedo: c.gpuResourceID, normal: n.gpuResourceID, rough: r.gpuResourceID))

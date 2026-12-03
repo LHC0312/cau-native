@@ -74,7 +74,7 @@ let world = try World(device: device, dir: root.appendingPathComponent(worldDir 
   if worldDir == nil && (arg("shrubs") ?? "1") != "0" { if (arg("beds") ?? "1") != "0" { _ = ShrubBeds.add(B, tex: texLib) }; try Shrubs.add(B, path: root.appendingPathComponent("data/trees.json"), skipOffcampus: false); log("사진 생울타리 잎 \(Hedges.add(B, root: root, tex: texLib))");   /* 11-22: 화단 덮개를 먼저 (Shrubs 가 덮은 칸을 봄) */ let (nr, nt) = PondEdge.add(B, tex: texLib); log("연못 물가 막돌 \(nr), 풀 포기 \(nt), 데크 널 \(PondEdge.addDeck(B, tex: texLib)), 바닥 삼각형 \(PondEdge.addBottom(B))"); log("연못 정원 데크 널 \(PondGarden.addDecks(B, tex: texLib)), 판석 삼각형 \(PondGarden.addPaths(B, tex: texLib)), 의자 / 휴지통 \(PondGarden.addProps(B, tex: texLib)), 널길 / 안내판 \(PondGarden.addWalksSigns(B, tex: texLib)), 장소 바위 \(PondGarden.addRocks(B, tex: texLib))") }   // data/hedges_extra.json
   if (arg("trees") ?? "1") != "0" { try Forest.add(B, origin: worldDir == nil ? .zero : W.origin, path: root.appendingPathComponent(arg("treesfile") ?? "data/trees.json"), limit: Int(arg("treelimit") ?? "1000000")!) }
 }
-log("세계: " + world.stats); log("GPU MB 갈래: " + world.memInfo)
+log("세계: " + world.stats); log(world.upTimes); log("GPU MB 갈래: " + world.memInfo)
 if Double(world.gpuBytes) > 0.75 * Double(device.recommendedMaxWorkingSetSize) { log(String(format: "경고: 세계 GPU %.1f GB 가 이 기기 GPU 메모리 한도 %.1f GB 의 75 %% 를 넘음 (렌더 실패 / 흰 화면 위험)", Double(world.gpuBytes) / 1e9, Double(device.recommendedMaxWorkingSetSize) / 1e9)) }
 let R = try Renderer(device: device, queue: queue, world: world, shaderDir: root.appendingPathComponent("app/shaders"))
 R.texLib = texLib

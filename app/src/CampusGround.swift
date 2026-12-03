@@ -498,25 +498,38 @@ enum CampusGround {
         rings.append(o)
       }
     }
-    var n = 0
+    // 12-04 세계 짓기 시간 (3.3 s): 꼭짓점마다 값 m 은 자리에만 달림 (고리와 무관) -> 고리 안 꼭짓점을 한 번만 모으고 (겹친 고리 중복 뺌) 8 스레드로 나눠 셈. 결과 같음
+    var mark = [Bool](repeating: false, count: G.nx * G.nz)
     for r in rings {
       var lo = SIMD2<Float>(repeating: .infinity), hi = SIMD2<Float>(repeating: -.infinity)
       for p in r { lo = min(lo, p); hi = max(hi, p) }
       let i0 = max(0, Int((lo.x - G.x0) / G.d)), i1 = min(G.nx - 1, Int((hi.x - G.x0) / G.d) + 1)
       let j0 = max(0, Int((lo.y - G.z0) / G.d)), j1 = min(G.nz - 1, Int((hi.y - G.z0) / G.d) + 1)
       if i0 > i1 || j0 > j1 { continue }
-      for j in j0...j1 { for i in i0...i1 {
-        let p = SIMD2(G.x0 + Float(i) * G.d, G.z0 + Float(j) * G.d)
-        if !GroundZones.inside(p, r) { continue }
-        var m = Float.infinity
-        var dz: Float = -4; while dz <= 4 { var dx: Float = -4; while dx <= 4 { if dx * dx + dz * dz <= 16, let v = surface(p.x + dx, p.y + dz) { m = min(m, v) }; dx += 0.5 }; dz += 0.5 }
-        // 둘레 세운 타일 면 (빛우물 / 성큰 벽) 밑끝도 봄: 106 유리벽 앞 빛우물 (벽 밑 12.0, 포장 15.4) 에 옛 땅이 15 m 로 남아 둔덕으로 보였음
-        let ci = Int64(floor(p.x / 0.25)), cj = Int64(floor(p.y / 0.25))
-        for di in -16...16 { for dj in -16...16 where di * di + dj * dj <= 256 { if let v = steepCells[(ci + Int64(di)) &* 1_000_003 &+ (cj + Int64(dj))] { m = min(m, v.x) } } }
-        let q = j * G.nx + i
-        if m.isFinite && G.h[q] > m - 0.1 { G.h[q] = m - 0.1; n += 1 }
+      for j in j0...j1 { for i in i0...i1 where !mark[j * G.nx + i] {
+        if GroundZones.inside(SIMD2(G.x0 + Float(i) * G.d, G.z0 + Float(j) * G.d), r) { mark[j * G.nx + i] = true }
       } }
     }
+    let qs = mark.indices.filter { mark[$0] }
+    _ = steepCells.count   // 게으른 정적 값을 스레드 나누기 전에 만듦
+    var ms = [Float](repeating: .infinity, count: qs.count)
+    let nx = G.nx, x0 = G.x0, z0 = G.z0, d = G.d, T = 8
+    ms.withUnsafeMutableBufferPointer { mp in
+      let out = mp
+      DispatchQueue.concurrentPerform(iterations: T) { t in
+        var k = t; while k < qs.count {
+          let q = qs[k], p = SIMD2(x0 + Float(q % nx) * d, z0 + Float(q / nx) * d)
+          var m = Float.infinity
+          var dz: Float = -4; while dz <= 4 { var dx: Float = -4; while dx <= 4 { if dx * dx + dz * dz <= 16, let v = surface(p.x + dx, p.y + dz) { m = min(m, v) }; dx += 0.5 }; dz += 0.5 }
+          // 둘레 세운 타일 면 (빛우물 / 성큰 벽) 밑끝도 봄: 106 유리벽 앞 빛우물 (벽 밑 12.0, 포장 15.4) 에 옛 땅이 15 m 로 남아 둔덕으로 보였음
+          let ci = Int64(floor(p.x / 0.25)), cj = Int64(floor(p.y / 0.25))
+          for di in -16...16 { for dj in -16...16 where di * di + dj * dj <= 256 { if let v = steepCells[(ci + Int64(di)) &* 1_000_003 &+ (cj + Int64(dj))] { m = min(m, v.x) } } }
+          out[k] = m; k += T
+        }
+      }
+    }
+    var n = 0
+    for (k, q) in qs.enumerated() { let m = ms[k]; if m.isFinite && G.h[q] > m - 0.1 { G.h[q] = m - 0.1; n += 1 } }
     return n
   }
   static func fillNearWalls(_ G: inout GroundInfo) -> Int {
