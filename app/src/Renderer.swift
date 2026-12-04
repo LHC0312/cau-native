@@ -77,11 +77,12 @@ final class Renderer {
   var profSplit = false   // 12-03 시험: 캐시 / 경로 추적 / 노이즈 제거를 따로 commit 해서 GPU 시간을 나눠 잼 (rtcap --prof 1)
   var profT = [Double](repeating: 0, count: 3)
   var sunInfo = (alt: 0.0, az: 0.0)
+  var raster: RasterRenderer?   // 12-04 래스터 길 (World.raster 일 때, Raster.swift)
 
   init(device: MTLDevice, queue: MTLCommandQueue, world: World, shaderDir: URL) throws {
     self.device = device; self.queue = queue; self.world = world
     var src = ""
-    for f in ["common.h", "atmosphere.metal", "cache.metal", "pathtrace.metal", "post.metal"] {
+    for f in ["common.h", "atmosphere.metal", "cache.metal", "pathtrace.metal", "raster.metal", "post.metal"] {
       var s = try String(contentsOf: shaderDir.appendingPathComponent(f), encoding: .utf8)
       if f != "common.h" { s = s.replacingOccurrences(of: "#include \"common.h\"", with: "") }
       s = s.replacingOccurrences(of: "#pragma once", with: "")
@@ -99,13 +100,14 @@ final class Renderer {
     func pso(_ n: String) throws -> MTLComputePipelineState { try device.makeComputePipelineState(function: lib.makeFunction(name: n)!) }
     psoTrace = try pso("pathTrace"); psoTrans = try pso("atmoTransmittance"); psoMS = try pso("atmoMultiScatter"); psoSky = try pso("atmoSkyView"); psoPresent = try pso("present"); psoProbe = try pso("probe"); psoMeter = try pso("meter"); psoCacheUpd = try pso("cacheUpdate"); psoCacheRes = try pso("cacheResolve"); psoIll = try pso("illuminant")
     illBuf = device.makeBuffer(length: 16, options: .storageModeShared)
-    cacheBuf = device.makeBuffer(length: (1 << 22) * 24, options: .storageModePrivate)
+    cacheBuf = device.makeBuffer(length: World.raster ? 64 * 24 : (1 << 22) * 24, options: .storageModePrivate)   // 래스터는 빛 캐시 안 씀 (100 MB 아낌)
     do { let cb = queue.makeCommandBuffer()!, bl = cb.makeBlitCommandEncoder()!; bl.fill(buffer: cacheBuf, range: 0..<cacheBuf.length, value: 0); bl.endEncoding(); cb.commit(); cb.waitUntilCompleted() }
     let rd = MTLRenderPipelineDescriptor(); rd.vertexFunction = lib.makeFunction(name: "fsTri"); rd.fragmentFunction = lib.makeFunction(name: "depthCopy"); rd.depthAttachmentPixelFormat = .depth32Float
     depthPSO = try device.makeRenderPipelineState(descriptor: rd)
     log(String(format: "셰이더 컴파일 %.1f s", Date().timeIntervalSince(t0)))
     func lut(_ w: Int, _ h: Int) -> MTLTexture { let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba16Float, width: w, height: h, mipmapped: false); d.usage = [.shaderRead, .shaderWrite]; d.storageMode = .private; return device.makeTexture(descriptor: d)! }
     transLUT = lut(256, 64); msLUT = lut(32, 32); skyLUT = lut(192, 108)
+    if World.raster { raster = try RasterRenderer(r: self, root: shaderDir.deletingLastPathComponent().deletingLastPathComponent()) }
   }
 
   func resize(render: SIMD2<Int>, output out: SIMD2<Int>) {
@@ -119,7 +121,8 @@ final class Renderer {
     depth = tex(.depth32Float, render, [.shaderRead, .renderTarget])
     output = tex(.rgba16Float, out, [.shaderRead, .shaderWrite, .renderTarget])
     denoiser = nil
-    if useDenoiser && MTLFXTemporalDenoisedScalerDescriptor.supportsDevice(device) {
+    if let rr = raster { rr.resize(render: render, output: out) }
+    else if useDenoiser && MTLFXTemporalDenoisedScalerDescriptor.supportsDevice(device) {
       let d = MTLFXTemporalDenoisedScalerDescriptor()
       d.colorTextureFormat = .rgba16Float; d.depthTextureFormat = .depth32Float; d.motionTextureFormat = .rg16Float
       d.diffuseAlbedoTextureFormat = diff.pixelFormat; d.specularAlbedoTextureFormat = spec.pixelFormat; d.normalTextureFormat = .rgba16Float; d.roughnessTextureFormat = .r16Float
@@ -198,6 +201,12 @@ final class Renderer {
     U.flags = (accumulate ? 1 : 0) | ((!accumulate && denoiser != nil) ? 2 : 0) | (cacheOn ? 4 : 0) | (cacheHalf ? (1 << 30) : 0) | (Renderer.dbg << 4) | (Renderer.perf << 8)   // CAU_DBG: 1 유리 / 창 가림판, 2 창 반사만, 3 창 실내만 (측정용)
     U.params.y = accumulate ? maxBounces : min(maxBounces, realtimeBounces)
     U.instanceCount = UInt32(world.instanceCount)
+    if let rr = raster {   // 래스터 길: 누적 없음 (멈추면 시간 확대가 수렴)
+      U.flags = (Renderer.dbg << 4) | ((Renderer.perf | rr.perfX) << 8); accumN = 0
+      rr.encode(cb, view: view, proj: proj, cam: cam)
+      prevVP = vp; resetHistory = false; frame &+= 1
+      return
+    }
     var cbT = cb
     if profSplit { cbT = queue.makeCommandBuffer()! }
     let enc = cbT.makeComputeCommandEncoder()!
@@ -265,7 +274,7 @@ final class Renderer {
     enc.dispatchThreads(MTLSize(width: dst.width, height: dst.height, depth: 1), threadsPerThreadgroup: MTLSize(width: 8, height: 8, depth: 1))
     enc.endEncoding()
   }
-  var displaySource: MTLTexture { (denoiser != nil && accumN == 0) ? output : color }
+  var displaySource: MTLTexture { raster != nil ? (raster!.scaler != nil ? output : color) : ((denoiser != nil && accumN == 0) ? output : color) }
 }
 
 // 12-03: 로그는 터미널 (stderr) + ~/Library/Logs/CAU-native.log (Finder 로 연 앱도 무슨 일이 났는지 남게, 켤 때마다 새로)
@@ -277,4 +286,8 @@ let logFile: FileHandle? = {
 func footGB() -> Double { var info = task_vm_info_data_t(); var n = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<natural_t>.size)
   let kr = withUnsafeMutablePointer(to: &info) { $0.withMemoryRebound(to: integer_t.self, capacity: Int(n)) { task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &n) } }
   return kr == KERN_SUCCESS ? Double(info.phys_footprint) / 1e9 : -1 }
+/* 12-04: 프로세스 최대 메모리 발자국 (GB) */
+func peakGB() -> Double { var info = task_vm_info_data_t(); var n = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<natural_t>.size)
+  let kr = withUnsafeMutablePointer(to: &info) { $0.withMemoryRebound(to: integer_t.self, capacity: Int(n)) { task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &n) } }
+  return kr == KERN_SUCCESS ? Double(info.ledger_phys_footprint_peak) / 1e9 : -1 }
 func log(_ s: String) { let d = (s + "\n").data(using: .utf8)!; FileHandle.standardError.write(d); logFile?.write(d) }

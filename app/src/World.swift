@@ -40,6 +40,11 @@ final class World {
   var stats = ""
   var proxyInfo = ""
   var upTimes = ""
+  // 12-04 래스터 길 (Raster.swift): 경로 추적 대신 래스터로 그릴 때. 세계 짓기 전에 정함 (main --raster / 설정)
+  static var raster = false
+  var rmeta: RasterMeta?          // 물체별 인스턴스 범위, 칸 (큰 형상), 식물 LOD
+  var xfBuf: MTLBuffer!           // 모든 인스턴스 물체 -> 세계 (RawInstance 배치, 래스터 꼭짓점 셰이더가 읽음)
+  var subCount = 0
 
   init(device: MTLDevice, dir: URL, queue: MTLCommandQueue, extra: (MeshBuilder, World) throws -> Void) throws {
     self.device = device
@@ -193,18 +198,23 @@ final class World {
 
   func upload(_ B: MeshBuilder, queue: MTLCommandQueue) throws {
     let tu0 = Date()
-    _ = addTreeProxies(B)
+    if World.raster { rmeta = RasterPrep.prepare(B) } else { _ = addTreeProxies(B) }   // 래스터: 대용 수관 대신 식물 LOD + 큰 형상 칸
     let tu1 = Date()
     var mlog = String(format: "메모리: 대용 수관 뒤 %.2f", footGB())
     var subs = [SubMesh](), insts = [InstData](), raws = [RawInstance](), mats = [Material]()
     var geoSubBase = [Int](repeating: -1, count: B.geos.count), usedGeo = [Int](repeating: -1, count: B.geos.count), blasGeo = [Int]()
+    var craws = [RawInstance]()   // 래스터: 걷기 충돌용 (식물 뺌) TLAS
     func addInst(_ M: simd_float4x4, _ o: ObjRec, _ sb: Int, _ mb: Int, _ i: Int) {
-      if usedGeo[o.geo] < 0 { usedGeo[o.geo] = blasGeo.count; blasGeo.append(o.geo) }
+      let coll = !World.raster || RasterPrep.collides(o.name)
+      if coll && usedGeo[o.geo] < 0 { usedGeo[o.geo] = blasGeo.count; blasGeo.append(o.geo) }
       let c = M.columns
-      raws.append(RawInstance(m: (c.0.x, c.0.y, c.0.z, c.1.x, c.1.y, c.1.z, c.2.x, c.2.y, c.2.z, c.3.x, c.3.y, c.3.z), options: MTLAccelerationStructureInstanceOptions.opaque.rawValue, mask: o.mats.contains(where: { $0.flags & (MatFlag.glass | MatFlag.water) != 0 }) ? 0x02 : ((o.name.hasPrefix("treeproxy|") || o.name.hasPrefix("carproxy|")) ? 0x04 : ((o.name.hasPrefix("tree|") || o.name.hasPrefix("car|")) && World.useTreeProxy ? 0x08 : 0x01)), iftOffset: 0, asIndex: UInt32(usedGeo[o.geo])))
+      let r = RawInstance(m: (c.0.x, c.0.y, c.0.z, c.1.x, c.1.y, c.1.z, c.2.x, c.2.y, c.2.z, c.3.x, c.3.y, c.3.z), options: MTLAccelerationStructureInstanceOptions.opaque.rawValue, mask: o.mats.contains(where: { $0.flags & (MatFlag.glass | MatFlag.water) != 0 }) ? 0x02 : ((o.name.hasPrefix("treeproxy|") || o.name.hasPrefix("carproxy|")) ? 0x04 : ((o.name.hasPrefix("tree|") || o.name.hasPrefix("car|")) && World.useTreeProxy && !World.raster ? 0x08 : 0x01)), iftOffset: 0, asIndex: UInt32(max(0, usedGeo[o.geo])))
+      raws.append(r); if World.raster && coll { craws.append(r) }
       insts.append(InstData(subBase: UInt32(sb), matBase: UInt32(mb), flags: (o.tints.isEmpty ? 0 : o.tintMode) | (o.flagsX.isEmpty ? 0 : o.flagsX[i]), tint: o.tints.isEmpty ? 0 : o.tints[i]))
     }
+    var objFirst = [Int](), objSub = [Int]()
     for o in B.objs {
+      objFirst.append(raws.count)
       let G = B.geos[o.geo]
       let matBase = mats.count; mats.append(contentsOf: o.mats)
       if geoSubBase[o.geo] < 0 {
@@ -215,17 +225,30 @@ final class World {
       if G.groups.contains(where: { $0.mat >= o.mats.count }) {
         let base = subs.count
         for gr in G.groups { subs.append(SubMesh(indexOffset: UInt32(gr.indexOffset), vertexBase: UInt32(G.vertexBase), matSlot: UInt32(gr.mat < o.mats.count ? gr.mat : 0), flags: G.hasN ? 1 : 0)) }
+        objSub.append(base)
         for (i, M) in o.xforms.enumerated() { addInst(M, o, base, matBase, i) }
-      } else { for (i, M) in o.xforms.enumerated() { addInst(M, o, geoSubBase[o.geo], matBase, i) } }
-      if usedGeo[o.geo] < 0 { usedGeo[o.geo] = blasGeo.count; blasGeo.append(o.geo) }
+      } else { objSub.append(geoSubBase[o.geo]); for (i, M) in o.xforms.enumerated() { addInst(M, o, geoSubBase[o.geo], matBase, i) } }
+      if usedGeo[o.geo] < 0 && (!World.raster || RasterPrep.collides(o.name)) { usedGeo[o.geo] = blasGeo.count; blasGeo.append(o.geo) }
     }
+    if World.raster, let rm = rmeta {   // LOD 형상 묶음 (물체에 안 붙은 형상): 재질 칸은 원본 묶음 그대로
+      for (g, _) in rm.lodSrc.sorted(by: { $0.key < $1.key }) {
+        let G = B.geos[g]; rm.lodSubBase[g] = subs.count
+        for gr in G.groups { subs.append(SubMesh(indexOffset: UInt32(gr.indexOffset), vertexBase: UInt32(G.vertexBase), matSlot: UInt32(max(0, gr.mat)), flags: G.hasN ? 1 : 0)) }
+      }
+      rm.finish(B, objFirst: objFirst, objSub: objSub, subs: &subs)
+    }
+    subCount = subs.count
     instanceCount = raws.count
     if ProcessInfo.processInfo.environment["CAU_INSTLIST"] == "1" { var i = 0; for o in B.objs { print("INST \(i) \(o.xforms.count) \(o.name)"); i += o.xforms.count } }   // 측정용: 인스턴스 번호 -> 물체 이름
     func buf<T>(_ a: [T]) -> MTLBuffer { a.withUnsafeBytes { device.makeBuffer(bytes: $0.baseAddress!, length: max($0.count, 16), options: .storageModeShared)! } }
     mlog += String(format: ", 버퍼 앞 %.2f", footGB())
-    posBuf = buf(B.pos); attrBuf = buf(B.attrs); idxBuf = buf(B.idx); subBuf = buf(subs); instBuf = buf(insts); matBuf = buf(mats)
+    // 12-04: 버퍼 하나 만들 때마다 CPU 배열을 바로 버림 (세 배열이 GPU 사본과 한꺼번에 겹치던 최대 메모리를 줄임, 결과 같음)
+    let nPos0 = B.pos.count, nAttr0 = B.attrs.count, nIdx0 = B.idx.count
+    posBuf = buf(B.pos); B.pos = []; attrBuf = buf(B.attrs); B.attrs = []; idxBuf = buf(B.idx); B.idx = []
+    subBuf = buf(subs); instBuf = buf(insts); matBuf = buf(mats)
+    if World.raster { xfBuf = buf(raws) }
     // 12-04 M1 8 GB 강제 종료 (SIGKILL, 발자국 8 GB): GPU 버퍼 (공유 메모리) 로 복사한 뒤에도 CPU 배열을 들고 BLAS 를 지어 같은 꼭짓점이 두 벌 -> 개수만 남기고 바로 버림
-    let nPos = B.pos.count, nAttr = B.attrs.count, nIdx = B.idx.count
+    let nPos = nPos0, nAttr = nAttr0, nIdx = nIdx0
     mlog += String(format: ", 버퍼 만든 뒤 %.2f", footGB())
     B.pos = []; B.attrs = []; B.idx = []
     mlog += String(format: ", 비운 뒤 %.2f", footGB())
@@ -249,14 +272,14 @@ final class World {
     // 12-03: BLAS 압축 (copyAndCompact): 메모리 3.4 -> 1.9 GB 지만 M4 Pro 게임에서 GPU 가 두 배 느려짐 (68 -> 34 fps, 같은 시점 잼) -> 큰 기기는 끔, CAU_COMPACT=1 로 켬
     var compactInfo = ""
     let estBytes = nPos * 4 + nAttr * 24 + nIdx * 4 + heapSize
-    let tight = Double(estBytes) > 0.6 * Double(device.recommendedMaxWorkingSetSize) || device.recommendedMaxWorkingSetSize < 8_000_000_000   // 8 GB Mac 등 (M1 8 GB 한도 5.7 GB, 어림 3.4 GB 로 0.6 문턱에 딱 걸쳐 압축이 빠질 수 있었음): 느려도 메모리 안에 드는 게 먼저
+    let tight = World.raster || Double(estBytes) > 0.6 * Double(device.recommendedMaxWorkingSetSize) || device.recommendedMaxWorkingSetSize < 8_000_000_000   // 8 GB Mac 등 (M1 8 GB 한도 5.7 GB, 어림 3.4 GB 로 0.6 문턱에 딱 걸쳐 압축이 빠질 수 있었음): 느려도 메모리 안에 드는 게 먼저
     // 스크래치 256 MB 안팎으로 BLAS 를 묶어 지음
     func batches(_ f: (Range<Int>, MTLBuffer, [Int]) -> Void) {
       var i = 0
       while i < descs.count {
         var j = i, scratch = 0, offs = [Int]()
         while j < descs.count && (scratch < (256 << 20) || j == i) { offs.append(scratch); scratch += (sizes[j].buildScratchBufferSize + 255) / 256 * 256; j += 1 }
-        f(i..<j, device.makeBuffer(length: max(scratch, 256), options: .storageModePrivate)!, offs)
+        autoreleasepool { f(i..<j, device.makeBuffer(length: max(scratch, 256), options: .storageModePrivate)!, offs) }   // 12-04: 묶음마다 임시 (압축 전 BLAS / 스크래치) 를 바로 놓음 (풀이 안 비워 최대 메모리가 +1.1 GB 쌓였음)
         i = j
       }
     }
@@ -292,9 +315,10 @@ final class World {
     }
     let tu3 = Date()
     mlog += String(format: ", BLAS 뒤 %.2f", footGB())
-    let rawBuf = raws.withUnsafeBytes { device.makeBuffer(bytes: $0.baseAddress!, length: max($0.count, 64), options: .storageModeShared)! }
+    let tl = World.raster ? craws : raws   // 래스터: 충돌용만 (발밑 / 벽 질의)
+    let rawBuf = tl.withUnsafeBytes { device.makeBuffer(bytes: $0.baseAddress!, length: max($0.count, 64), options: .storageModeShared)! }
     let td = MTLInstanceAccelerationStructureDescriptor()
-    td.instanceDescriptorBuffer = rawBuf; td.instanceCount = raws.count; td.instancedAccelerationStructures = blas; td.instanceDescriptorType = .default
+    td.instanceDescriptorBuffer = rawBuf; td.instanceCount = tl.count; td.instancedAccelerationStructures = blas; td.instanceDescriptorType = .default
     td.usage = .preferFastIntersection
     let ts = device.accelerationStructureSizes(descriptor: td)
     tlas = device.makeAccelerationStructure(size: ts.accelerationStructureSize)!

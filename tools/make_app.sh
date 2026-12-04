@@ -27,6 +27,8 @@ clang -dynamiclib -o $T/tr.dylib $T/tr.c
 for d in 1 0.5; do   # 큰 기기 / 작은 기기 (잎 밀도) 둘 다
   CAU_TRACE_OUT=$T/paths.txt CAU_TRACE_ROOT=$CG/ DYLD_INSERT_LIBRARIES=$T/tr.dylib $NAT/bin/cau shot --treedensity $d --spp 1 --w 64 --h 36 --out $T/t.png > $T/trace_$d.log 2>&1
 done
+# 12-04 래스터 길 (하늘 가림 프로브 data/probes/skyvis.bin 등)
+CAU_TRACE_OUT=$T/paths.txt CAU_TRACE_ROOT=$CG/ DYLD_INSERT_LIBRARIES=$T/tr.dylib $NAT/bin/cau shot --raster 1 --spp 1 --w 64 --h 36 --out $T/t.png > $T/trace_raster.log 2>&1
 sort -u $T/paths.txt | sed 's#/$##' > $T/u.txt
 APP=$OUT/CAU.app; rm -rf $APP; R=$APP/Contents/Resources/CG; mkdir -p $APP/Contents/MacOS $R
 n=0; while read p; do [ -f "$p" ] || continue; r=${p#$CG/}; case "$r" in native/bin/*) continue;; esac; mkdir -p "$R/${r:h}"; cp "$p" "$R/$r"; n=$((n+1)); done < $T/u.txt

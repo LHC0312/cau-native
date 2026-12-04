@@ -28,6 +28,10 @@ guard device.supportsRaytracing else { log("광선 추적을 지원하지 않는
 let queue = device.makeCommandQueue()!
 let hwRT = device.supportsFamily(.apple9) && ProcessInfo.processInfo.environment["CAU_NOHWRT"] != "1"   // 12-03: 하드웨어 광선 추적 = M3 (Apple9) 이상. M1 / M2 는 소프트웨어 (몇 배 느림)
 log(String(format: "GPU: %@, 하드웨어 광선 추적 %@, GPU 메모리 한도 %.1f GB, 기기 메모리 %.0f GB", device.name, hwRT ? "있음" : "없음 (M1/M2: 낮은 품질로 시작)", Double(device.recommendedMaxWorkingSetSize) / 1e9, Double(ProcessInfo.processInfo.physicalMemory) / 1e9))
+// 12-04 래스터 길 (Raster.swift): --raster 1 / CAU_RASTER=1 / 설정 "렌더러". 정하지 않으면 하드웨어 광선 추적 없는 칩 (M1 / M2) 만 래스터
+World.raster = arg("raster").map { $0 == "1" } ?? (ProcessInfo.processInfo.environment["CAU_RASTER"].map { $0 == "1" } ?? ((mode == "play" ? (UserDefaults.standard.object(forKey: "cau.renderer") as? Int).map { $0 == 1 } : nil) ?? !hwRT))
+if mode == "bakeprobes" { World.raster = false }
+log("렌더러: " + (World.raster ? "래스터" : "경로 추적"))
 TreeGen.density = Float(arg("treedensity") ?? "0.5")!   // 12-03: 모든 기기 잎 / 솔잎 절반 (잎 하나를 키워 잎 넓이 같음). tw6 / 연못 같은 시점 차이 거의 없고 세계 GPU 5.5 -> 3.6 GB (사용자: "거의 차이가 없으면 이정도는 아예 줄이자"). --treedensity 1 = 옛 밀도
 if TreeGen.density != 1 { log(String(format: "잎 밀도 %.2f", TreeGen.density)) }
 let texLib = TextureLib(device: device, root: root, table: root.appendingPathComponent("data/materials.json"))
@@ -90,6 +94,11 @@ if !Lamps.gpu.isEmpty { R.lampBuf = Lamps.gpu.withUnsafeBytes { device.makeBuffe
 if let n = arg("night") { R.forceNight = Int(n)! }
 if arg("season") == "autumn" { R.season = 1 }
 if let s = arg("sat") { R.post.sat = Float(s)! }
+if let rr = R.raster {   // 래스터 시험 손잡이
+  if let v = arg("rtune") { let f = v.split(separator: ",").map { Float($0)! }; for (i, x) in f.enumerated() where i < 4 { rr.RS.tune[i] = x } }
+  if let v = arg("rtune2") { let f = v.split(separator: ",").map { Float($0)! }; for (i, x) in f.enumerated() where i < 4 { rr.RS.tune2[i] = x } }
+  if let v = arg("lodk") { rr.lodK = Float(v)! }
+}
 if let g = arg("grain") { R.post.grain = Float(g)! }
 if let b = arg("rtb") { R.realtimeBounces = Float(b)! }   // 실시간 튐 수 (시험용)   // 필름 낟알 세기 (시험용)   // 룩 채도 (시험용)
 R.sky.cloudCover = 0.12
@@ -145,6 +154,44 @@ func savePNG(_ tex: MTLTexture, _ path: String) {
   CGImageDestinationAddImage(dst, img, [kCGImageDestinationLossyCompressionQuality: 0.92] as CFDictionary); CGImageDestinationFinalize(dst)
 }
 
+if mode == "bakeprobes" {
+  // 12-04 래스터 길용 하늘 가림 프로브 굽기 (경로 추적 세계 + 광선 추적): data/probes/skyvis.bin (lzfse). 세계가 바뀌면 다시 구움
+  let t0 = Date()
+  guard let G = Campus.ground else { log("땅 없음"); exit(1) }
+  let nx = ProbeFile.nx, nz = ProbeFile.nz, L = ProbeFile.levels, nl = L.count, n = nx * nz * nl
+  var base = [Float](repeating: 0, count: nx * nz)
+  DispatchQueue.concurrentPerform(iterations: nz) { iz in for ix in 0..<nx { base[iz * nx + ix] = Campus.height(G, ProbeFile.x0 + Float(ix) * ProbeFile.d, ProbeFile.z0 + Float(iz) * ProbeFile.d) } }
+  var pts = [SIMD4<Float>](repeating: .zero, count: n)
+  for l in 0..<nl { for iz in 0..<nz { for ix in 0..<nx { pts[(l * nz + iz) * nx + ix] = SIMD4(ProbeFile.x0 + Float(ix) * ProbeFile.d, base[iz * nx + ix] + L[l], ProbeFile.z0 + Float(iz) * ProbeFile.d, 0) } } }
+  let pso = try device.makeComputePipelineState(function: R.lib.makeFunction(name: "bakeProbes")!)
+  let pb = pts.withUnsafeBytes { device.makeBuffer(bytes: $0.baseAddress!, length: $0.count, options: .storageModeShared)! }
+  let vb = device.makeBuffer(length: n * 4, options: .storageModeShared)!, vb2 = device.makeBuffer(length: n * 4, options: .storageModeShared)!, vb3 = device.makeBuffer(length: n * 4, options: .storageModeShared)!, ab = device.makeBuffer(length: n * 4, options: .storageModeShared)!
+  let chunk = 65536; var i0 = 0
+  while i0 < n {
+    var cnt = UInt32(min(chunk, n - i0))
+    let cb = queue.makeCommandBuffer()!, e = cb.makeComputeCommandEncoder()!
+    e.setComputePipelineState(pso); e.setBytes(&cnt, length: 4, index: 0); e.setBuffer(pb, offset: i0 * 16, index: 1); e.setBuffer(vb, offset: i0 * 4, index: 2); e.setBuffer(ab, offset: i0 * 4, index: 3); e.setBuffer(vb2, offset: i0 * 4, index: 14); e.setBuffer(vb3, offset: i0 * 4, index: 15)
+    e.setAccelerationStructure(world.tlas, bufferIndex: 4); world.useBLAS(e)
+    e.setBuffer(world.instBuf, offset: 0, index: 5); e.setBuffer(world.subBuf, offset: 0, index: 6); e.setBuffer(world.matBuf, offset: 0, index: 7)
+    e.setBuffer(world.idxBuf, offset: 0, index: 8); e.setBuffer(world.posBuf, offset: 0, index: 9); e.setBuffer(world.attrBuf, offset: 0, index: 10)
+    if let b = texLib.buf { e.setBuffer(b, offset: 0, index: 11); e.useResources(texLib.textures, usage: .read) } else { e.setBuffer(world.matBuf, offset: 0, index: 11) }
+    e.setBuffer(R.classMats ?? world.matBuf, offset: 0, index: 12); e.setBuffer(R.lampBuf ?? world.matBuf, offset: 0, index: 13)
+    e.setTexture(R.classMap ?? R.transLUT, index: 11); e.setTexture(R.tintMap ?? R.transLUT, index: 12)
+    e.dispatchThreads(MTLSize(width: Int(cnt), height: 1, depth: 1), threadsPerThreadgroup: MTLSize(width: 64, height: 1, depth: 1)); e.endEncoding()
+    cb.commit(); cb.waitUntilCompleted(); if cb.status == .error { log("굽기 GPU 오류 \(cb.error.map { "\($0)" } ?? "?")"); exit(1) }
+    i0 += chunk
+  }
+  var d = Data(count: 64)
+  let stamp = String(format: "CAUP3 %dx%dx%d inst %d vert %d %@", nx, nz, nl, world.instanceCount, world.posBuf.length / 12, ISO8601DateFormatter().string(from: Date()))
+  d.replaceSubrange(0..<min(64, stamp.utf8.count), with: Data(stamp.utf8.prefix(64)))
+  base.withUnsafeBytes { d.append(contentsOf: $0) }
+  d.append(Data(bytes: vb.contents(), count: n * 4)); d.append(Data(bytes: vb2.contents(), count: n * 4)); d.append(Data(bytes: vb3.contents(), count: n * 4)); d.append(Data(bytes: ab.contents(), count: n * 4))
+  let comp = try (d as NSData).compressed(using: .lzfse) as Data
+  let out = ProbeFile.path(root); try FileManager.default.createDirectory(at: out.deletingLastPathComponent(), withIntermediateDirectories: true); try comp.write(to: out)
+  let A = ab.contents().assumingMemoryBound(to: UInt8.self); var valid = 0; for i in 0..<n where A[i * 4 + 3] > 127 { valid += 1 }
+  log(String(format: "프로브 굽기: %d 칸 (쓸 수 있음 %.0f %%), %.1f MB -> %.1f MB, %.1f s -> %@", n, Double(valid) * 100 / Double(n), Double(d.count) / 1e6, Double(comp.count) / 1e6, Date().timeIntervalSince(t0), out.path))
+  exit(0)
+}
 if mode == "bench" {
   // 프레임마다 기다려 GPU 시간을 겹침 없이 잼: 렌더 해상도 x 튐 수 x 노이즈 제거
   let w = Int(arg("w") ?? "2560")!, h = Int(arg("h") ?? "1440")!
@@ -180,13 +227,15 @@ if mode == "rtcap" {
   }
   var gt = [Double]()
   if !hwRT { R.realtimeBounces = 1 }   // 12-04: 게임과 같게 (M1 / M2 튐 1)
-  R.profSplit = arg("prof") == "1"; var pc = [Double](), pt = [Double]()
+  R.profSplit = arg("prof") == "1"; var pc = [Double](), pt = [Double](), rp = [[Double]]()
   if arg("pipe") == "1" {   // 게임처럼 기다리지 않고 이어 그림 (2 장까지 겹침): GPU 가 쉬며 클럭을 낮추는지 확인
     let sem = DispatchSemaphore(value: 2); let lock = NSLock(); var ts = [Double](); let t0 = Date()
     for i in 0..<n { sem.wait(); cam.yaw += yr / 60; let cb = queue.makeCommandBuffer()!; R.encodeFrame(cb, cam: cam, accumulate: false); R.encodePresent(cb, src: R.displaySource, dst: ldr)
       cb.addCompletedHandler { c in lock.lock(); if i >= 8 { ts.append(c.gpuEndTime - c.gpuStartTime) }; lock.unlock(); sem.signal() }; cb.commit() }
     for _ in 0..<2 { sem.wait() }
     ts.sort(); log(String(format: "이어 그림: GPU 가운데 %.2f ms (p90 %.2f), 벽시계 %.2f ms/장", ts[ts.count / 2] * 1000, ts[ts.count * 9 / 10] * 1000, Date().timeIntervalSince(t0) * 1000 / Double(n)))
+    if let rr = R.raster { log(String(format: "래스터: 삼각형 %d, 그리기 %d, 인스턴스 목록 %d, CPU 자르기 %.2f ms", rr.stats.tris, rr.stats.draws, rr.stats.inst, rr.cullMs)) }
+    log(String(format: "메모리: 최대 %.2f GB, 지금 %.2f GB", peakGB(), footGB()))
     exit(0)
   }
   if arg("interp") == "1" {   // 12-03 시험: MetalFX 프레임 보간. 진짜 프레임은 30 fps 간격 (각도 2 배) 으로 그리고 사이 프레임을 보간 -> 60 fps 줄 f###.png (짝수 진짜, 홀수 보간)
@@ -217,6 +266,18 @@ if mode == "rtcap" {
     it.sort(); log(String(format: "프레임 보간 GPU 가운데 %.2f ms (p90 %.2f), 입력 %dx%d -> %dx%d", it[it.count / 2] * 1000, it[it.count * 9 / 10] * 1000, rs.x, rs.y, out.x, out.y))
     exit(0)
   }
+  if let cf = arg("rcfg"), let rr = R.raster {   // 12-04 래스터 갈래 비용: 깃발 묶음마다 --frames 장씩 나눠 잼 (세계 한 번 짓기). 예: --rcfg 0,256,512,2048+4096,t0 (t0 = SSR / GTAO 끔)
+    R.profSplit = true
+    for c in cf.split(separator: ",") {
+      let parts = c.split(separator: "+"); rr.perfX = 0; rr.RS.tune2.z = 1; rr.RS.tune2.w = 1; cam = initialCamera()   // 묶음마다 같은 시점 줄
+      for p in parts { if p == "t0" { rr.RS.tune2.z = 0; rr.RS.tune2.w = 0 } else if p == "ssr0" { rr.RS.tune2.z = 0 } else if p == "ao0" { rr.RS.tune2.w = 0 } else if let v = UInt32(p) { rr.perfX |= v } }
+      var q = [[Double]]()
+      for i in 0..<n { cam.yaw += yr / 60; let cb = queue.makeCommandBuffer()!; R.encodeFrame(cb, cam: cam, accumulate: false); R.encodePresent(cb, src: R.displaySource, dst: ldr); cb.commit(); cb.waitUntilCompleted(); if i >= 8 { var t = rr.profT; t[3] += (cb.gpuEndTime - cb.gpuStartTime) * 1000; q.append(t) } }
+      let k = q.count / 2; func md(_ j: Int) -> Double { q.map { $0[j] }.sorted()[k] }
+      log(String(format: "래스터 갈래 [%@]: 가시성 %.2f, 셰이딩 %.2f, 확대 + 출력 %.2f ms", String(c), md(1), md(2), md(3)))
+    }
+    exit(0)
+  }
   // --stillafter K: K 장 뒤 카메라 멈춤 -> 게임과 같게 36 장 (0.6 초) 노이즈 제거를 잇고 그 뒤 누적. --stillsave a,b 장은 새 방식 (노이즈 제거 화면 + 누적 128 -> 512 섞기) / 옛 방식 (누적 날것) 을 둘 다 저장
   let still = Int(arg("stillafter") ?? "-1")!, ss = Set((arg("stillsave") ?? "").split(separator: ",").compactMap { Int($0) })
   let ldr2 = device.makeTexture(descriptor: d)!
@@ -234,12 +295,14 @@ if mode == "rtcap" {
     } else { R.encodePresent(cb, src: R.displaySource, dst: ldr); if ss.contains(i) { R.encodePresent(cb, src: R.displaySource, dst: ldr2) } }
     if ss.contains(i) { cb.commit(); cb.waitUntilCompleted(); savePNG(ldr, outdir + String(format: "/new_%04d.png", i)); savePNG(ldr2, outdir + String(format: "/old_%04d.png", i)); continue }
     cb.commit(); cb.waitUntilCompleted()
-    if i >= 8 { gt.append(cb.gpuEndTime - cb.gpuStartTime); pc.append(R.profT[0]); pt.append(R.profT[1]) }
+    if i >= 8 { gt.append(cb.gpuEndTime - cb.gpuStartTime); pc.append(R.profT[0]); pt.append(R.profT[1]); if let rr = R.raster { var q = rr.profT; q[3] += (cb.gpuEndTime - cb.gpuStartTime) * 1000; rp.append(q) } }
     if ns > 0 && i >= n - ns { savePNG(ldr, outdir + String(format: "/f%03d.png", i)) }
   }
   gt.sort(); pc.sort(); pt.sort()
-  if R.profSplit { log(String(format: "나눠 잼 (가운데): 캐시 정리 + 갱신 %.2f ms, 경로 추적 %.2f ms, 노이즈 제거 + 출력 %.2f ms", pc[pc.count / 2] * 1000, pt[pt.count / 2] * 1000, gt[gt.count / 2] * 1000)) }
+  if R.profSplit && R.raster == nil { log(String(format: "나눠 잼 (가운데): 캐시 정리 + 갱신 %.2f ms, 경로 추적 %.2f ms, 노이즈 제거 + 출력 %.2f ms", pc[pc.count / 2] * 1000, pt[pt.count / 2] * 1000, gt[gt.count / 2] * 1000)) }
+  if R.profSplit, let rr = R.raster { let k = rp.count / 2; log(String(format: "래스터 나눠 잼 (가운데): 그림자 %.2f, 가시성 %.2f, 셰이딩 (+GTAO / SSR) %.2f, 확대 + 출력 %.2f ms", rp.map { $0[0] }.sorted()[k], rp.map { $0[1] }.sorted()[k], rp.map { $0[2] }.sorted()[k], rp.map { $0[3] }.sorted()[k])); _ = rr }
   log(String(format: "실시간 %dx%d -> 출력 %dx%d, GPU 가운데 %.2f ms (p90 %.2f), %d 장, 회전 %.1f 도/초", rs.x, rs.y, out.x, out.y, gt[gt.count / 2] * 1000, gt[gt.count * 9 / 10] * 1000, n, yr * 180 / .pi))
+  if let rr = R.raster { log(String(format: "래스터: 삼각형 %d, 그리기 %d, 인스턴스 목록 %d, 그림자 삼각형 (마지막 다시 그림) %d, CPU 자르기 %.2f ms", rr.stats.tris, rr.stats.draws, rr.stats.inst, rr.stats.shadowTris, rr.cullMs)) }
   exit(0)
 }
 if mode == "survey" {
@@ -298,7 +361,7 @@ if mode == "shot" {
   for i in 0..<spp {
     let cb = queue.makeCommandBuffer()!
     R.encodeFrame(cb, cam: cam, accumulate: !denoise)
-    if i == spp - 1 { R.encodePresent(cb, src: denoise ? R.output : R.color, dst: ldr) }
+    if i == spp - 1 { R.encodePresent(cb, src: R.raster != nil ? R.displaySource : (denoise ? R.output : R.color), dst: ldr) }
     cb.commit(); if i % 8 == 7 { cb.waitUntilCompleted(); gpu += cb.gpuEndTime - cb.gpuStartTime } else if i == spp - 1 { cb.waitUntilCompleted() }
   }
   let out = arg("out") ?? root.appendingPathComponent("shots/shot.png").path
@@ -314,7 +377,8 @@ app.setActivationPolicy(.regular)
 let delegate = AppDelegate(make: {
   let v = GameView(frame: NSRect(x: 0, y: 0, width: 1600, height: 900), renderer: R, cam: initialCamera())
   R.post.grain = Float(arg("grain") ?? "0")!   // 12-03: 게임은 낟알 끔 (매 프레임 바뀌는 잡음이 자글거림으로 보임). 사진 (shot) 은 그대로
-  if !hwRT { v.renderScale = 0.25; v.displayScale = 0.5; v.maxScale = 0.35; R.realtimeBounces = 1 }   // M1 / M2: 소프트웨어 광선 추적
+  if World.raster { v.renderScale = 0.5; v.displayScale = 1; v.maxScale = 0.85 }   // 12-04 래스터: 화소 비용이 작음 (MetalFX 시간 확대로 화면까지)
+  else if !hwRT { v.renderScale = 0.25; v.displayScale = 0.5; v.maxScale = 0.35; R.realtimeBounces = 1 }   // M1 / M2: 소프트웨어 광선 추적
   v.applySaved(skipTime: arg("time") != nil)   // 12-04 메뉴에서 저장한 설정 (명령줄이 이김)
   if let s = arg("scale") { v.renderScale = Float(s)!; v.autoScale = false }
   v.autoMove = arg("automove") == "1"

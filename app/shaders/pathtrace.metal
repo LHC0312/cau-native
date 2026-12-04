@@ -7,7 +7,6 @@ typedef Isect::result_type Hit;
 
 struct TexSet { float4 mean; float4 params; texture2d<float> albedo; texture2d<float> normal; texture2d<float> rough; uint2 pad; };  // params: x 타일 m, y 평균 거칠기, z 법선 세기
 
-inline bool U_night_on(const thread struct Scene &S);
 struct Scene {
   instance_acceleration_structure accel;
   device const InstData *insts;
@@ -25,8 +24,8 @@ struct Scene {
   int season;        // 0 여름, 1 가을
   uint perf;         // CAU_PERF (시험 깃발)
 };
-inline bool U_night_on(const thread Scene &S) { return S.nightWin.x > 0; }
-inline int U_season(const thread Scene &S) { return S.season; }
+template <typename SC> inline bool U_night_on(const thread SC &S) { return S.nightWin.x > 0; }
+template <typename SC> inline int U_season(const thread SC &S) { return S.season; }
 
 struct Surf {
   float3 p, ng, n, base, emis; float rough, metal, opacity; uint flags; float ior, transmission; float2 uv; uint kind; float3 ftint; float coatR;
@@ -74,16 +73,23 @@ inline float proxyBlock(const thread Scene &S, const thread Hit &h, float3 rd, M
   float tau = -log(max(1.0f - m.transmission, 1e-3f));
   return 1.0f - exp(-tau * h.distance / max(m.ior, 0.1f));
 }
+// 12-04 래스터 길: 맞은 점 정보를 광선 추적 결과 (Hit) 대신 이 구조로 받아 경로 추적 / 래스터 (가시성 버퍼) 가 같은 재질 함수를 씀
+struct HitRec { uint inst; uint sub; uint prim; float2 bc; float4x3 M; float dist; };
+template <typename SC> inline Surf surfaceCore(const thread SC &S, const thread HitRec &h, float3 ro, float3 rd, float cone, float2 jit);
 inline Surf surface(const thread Scene &S, const thread Hit &h, float3 ro, float3 rd, float cone, float2 jit) {
+  HitRec r{h.instance_id, S.insts[h.instance_id].subBase + h.geometry_id, h.primitive_id, h.triangle_barycentric_coord, h.object_to_world_transform, h.distance};
+  return surfaceCore(S, r, ro, rd, cone, jit);
+}
+template <typename SC> inline Surf surfaceCore(const thread SC &S, const thread HitRec &h, float3 ro, float3 rd, float cone, float2 jit) {
   Surf s; s.coatR = 0.035f;
-  InstData inst = S.insts[h.instance_id];
-  SubMesh sm = S.subs[inst.subBase + h.geometry_id];
-  uint base = sm.indexOffset + h.primitive_id * 3;
+  InstData inst = S.insts[h.inst];
+  SubMesh sm = S.subs[h.sub];
+  uint base = sm.indexOffset + h.prim * 3;
   uint i0 = S.indices[base] + sm.vertexBase, i1 = S.indices[base + 1] + sm.vertexBase, i2 = S.indices[base + 2] + sm.vertexBase;
-  float2 bc = h.triangle_barycentric_coord; float w0 = 1 - bc.x - bc.y;
-  float4x3 M = h.object_to_world_transform;
+  float2 bc = h.bc; float w0 = 1 - bc.x - bc.y;
+  float4x3 M = h.M;
   float3 p0 = M * float4(float3(S.pos[i0]), 1), p1 = M * float4(float3(S.pos[i1]), 1), p2 = M * float4(float3(S.pos[i2]), 1);
-  s.p = ro + rd * h.distance;
+  s.p = ro + rd * h.dist;
   float3 ng = cross(p1 - p0, p2 - p0); float lg = length(ng); ng = lg > 0 ? ng / lg : -rd;
   VAttr a0 = S.attrs[i0], a1 = S.attrs[i1], a2 = S.attrs[i2];
   float3 c0 = M[0], c1 = M[1], c2 = M[2];
@@ -584,11 +590,12 @@ kernel void pathTrace(uint2 gid [[thread_position_in_grid]],
       L += thr * (1 - Tr) * (WSIG_S / st) * wE * (1.0f / (4 * PI)); thr *= Tr;
     }
     if (h.type == intersection_type::none) {
+      if (((U.flags >> 4) & 15u) == 14u) { L = thr * (b == 0 ? 1.0f : (rd.y > 0 ? 1.0f : 0.0f)); break; }   // 12-04 측정: 고른 하늘 1 (위 반구) + 가림만 -> 흰 첫 면은 코사인 가중 열림
       if (((U.flags >> 4) & 15u) == 1u || ((U.flags >> 4) & 15u) == 4u || ((U.flags >> 4) & 15u) == 5u || ((U.flags >> 4) & 15u) == 6u || ((U.flags >> 4) & 15u) == 8u) { L = b == 0 && ((U.flags >> 4) & 15u) == 1u ? float3(0, 2, 0) : float3(0); break; }
       float3 sky = skyRadiance(skyLUT, rd, sunD) * U.sunIllum.rgb;
       float4 cl = cloudLayer(U, transLUT, skyLUT, rd, sunD, rng.next(), b == 0 ? 24 : 8); sky = sky * cl.w + cl.rgb * U.sunIllum.rgb;
       sky += float3(0.012f, 0.008f, 0.0055f) * (0.3f + 0.7f * saturate(1 - rd.y)) * U.sunIllum.w;   // 서울 도시 밤하늘 연광 (cd/m2, 어림)
-      if (dot(rd, sunD) > cosSunR) {
+      if (dot(rd, sunD) > cosSunR && ((U.flags >> 4) & 15u) != 13u) {
         float w = lastDelta ? 1.0f : powerH(lastPdf, 1.0f / sunOmega);
         // 해 원반 가장자리 어두움 (Neckel & Labs 근사)
         float mu = sqrt(saturate(1 - pow(acos(saturate(dot(rd, sunD))) / U.sunDir.w, 2.0f)));
@@ -615,6 +622,21 @@ kernel void pathTrace(uint2 gid [[thread_position_in_grid]],
       if (dbg == 8u) { L = saturate((s.p - U.camPos.xyz) / 120.0f + 0.5f) * 16.0f; primT = -1; break; }   // 첫 면 자리 (카메라 기준 ±60 m, CAU_LIN 로 읽음)
       if (dbg == 5u || dbg == 6u || dbg == 7u) { uint id = dbg == 7u ? h.geometry_id : (dbg == 6u ? (h.instance_id >> 12) : h.instance_id); L = float3(float(id & 15u), float((id >> 4) & 15u), float((id >> 8) & 15u)) * (1.0f / 15.0f) * 16.0f; primT = -1; break; }   // 인스턴스 번호 (12 비트, CAU_LIN 로 읽음)
       if (dbg == 4u) { float3 nn = dot(s.ng, rd) > 0 ? -s.ng : s.ng; L = (nn * 0.5f + 0.5f) * 8.0f; primT = -1; break; }   // 첫 면 기하 법선 (카메라 쪽)
+      if (dbg == 14u && b > 0) { break; }   // 측정 14: 무엇에 맞으면 0
+      if (dbg == 15u) {   // 측정 15: 이 점에서 바로 굽는 식 (마스크 9, 유리 열림) 코사인 열림: R = 법선 0.4 m 밀기, G = 밀기 없음, B = 0.4 m + 기하 법선
+        float3 nn = s.n; float acc[3] = {0, 0, 0};
+        for (int k = 0; k < 64; k++) {
+          float u1 = (float(k) + rng.next()) / 64.0f, ph = 2 * PI * rng.next(); float rr = sqrt(u1);
+          for (int m = 0; m < 3; m++) {
+            float3 nb = m == 2 ? (dot(s.ng, nn) > 0 ? s.ng : -s.ng) : nn; float3 T, Bv; basis(nb, T, Bv);
+            float3 d = T * (rr * cos(ph)) + Bv * (rr * sin(ph)) + nb * sqrt(1 - u1);
+            float3 o = m == 1 ? offsetRay(s.p, s.ng) : s.p + nb * 0.4f;
+            if (d.y > 0 && I.intersect(ray(o, d, 0.0f, 2e5f), accel, 0x09u).type == intersection_type::none) acc[m] += 1;
+          }
+        }
+        L = float3(acc[0], acc[1], acc[2]) / 64.0f; primT = -1; break;
+      }
+      if (b == 0 && (dbg == 11u || dbg == 12u || dbg == 13u || dbg == 14u)) { s.base = 1; s.metal = 0; s.rough = 1; s.ftint = 0; s.emis = 0; s.flags &= ~(F_LEAF | F_COAT | F_WINDOW | F_GLASS | F_WATER | F_PROXY); s.kind = 0; }   // 12-04 래스터 맞추기: 첫 면 = 흰 확산 (조도 / pi), 12 = 첫 면 해 직접 뺌 (간접만)
       if (b == 0 && (s.flags & F_WINDOW) && dbg == 2u) s.base = 0;          // 창: 반사만
       if (b == 0 && (s.flags & F_WINDOW) && dbg == 3u) s.ftint = 0;         // 창: 실내만
     }
@@ -667,6 +689,7 @@ kernel void pathTrace(uint2 gid [[thread_position_in_grid]],
       float3 Ld = normalize(t * (st * cos(ph)) + bb * (st * sin(ph)) + sunD * ct);
       float3 f = evalBRDF(s, lb, v, Ld);
       if (any(f > 0)) {
+        if ((b == 0 && ((U.flags >> 4) & 15u) == 12u) || ((U.flags >> 4) & 15u) >= 13u) f = 0;   // 측정: 12 첫 면 해 직접 뺌, 13 해 전부 뺌 (하늘빛만)
         float3 tr = (S.perf & 32u) ? float3(1) : shadowTrans(S, dot(Ld, s.ng) > 0 ? po : offsetRay(s.p, -s.ng), Ld, 2e5f, IS, IA);   // 시험 32: 해 그림자 광선 끔 (비용 재기)
         if (any(tr > 0)) { float pl = 1.0f / sunOmega, pb = pdfBRDF(s, lb, v, Ld); float3 c = thr * f * tr * sunL * cloudShadow(U, s.p, sunD) * (powerH(pl, pb) / pl); if (b > 0) c *= min(1.0f, CLAMP_IND / max(luminance(c), 1e-6f)); L += c; }
       }
@@ -802,4 +825,51 @@ kernel void illuminant(constant Uniforms &U [[buffer(0)]], device float4 *out [[
   }
   E += sky / 64.0f * PI * U.sunIllum.rgb;
   out[0] = float4(E, 1);
+}
+
+// 12-04 래스터 길용 하늘 가림 프로브 굽기 (cau bakeprobes, 하드웨어 광선 추적 기기에서 한 번): 칸마다 방향 256 개 (피보나치 구, 칸마다 돌림)
+//  빗나감 = 하늘 열림 -> 축 6 방향 (+x -x +y -y +z -z) 코사인 가중 열림 (ambient cube: 땅 / 벽처럼 축 법선은 정확, L1 SH 는 나무 밑처럼 옆만 트인 곳의 위쪽 열림을 크게 어림했음)
+//  맞음 = 가린 면 알베도 평균 (재질 함수 그대로), 양면이 아닌 면을 가까이 뒤에서 맞으면 칸이 물체 속 -> 쓸 수 없음. 유리 (마스크 2) 는 열린 것으로, 진짜 나무 잎 (마스크 8) 은 가림
+kernel void bakeProbes(uint i [[thread_position_in_grid]], constant uint &n [[buffer(0)]], device const float4 *pts [[buffer(1)]], device uchar4 *outV [[buffer(2)]], device uchar4 *outA [[buffer(3)]],
+                       instance_acceleration_structure accel [[buffer(4)]], device const InstData *insts [[buffer(5)]], device const SubMesh *subs [[buffer(6)]], device const Material *mats [[buffer(7)]],
+                       device const uint *indices [[buffer(8)]], device const packed_float3 *pos [[buffer(9)]], device const VAttr *attrs [[buffer(10)]], device const TexSet *texsets [[buffer(11)]],
+                       device const Material *classMats [[buffer(12)]], device const Lamp *lamps [[buffer(13)]], texture2d<uint> classMap [[texture(11)]], texture2d<float> tintMap [[texture(12)]],
+                       device uchar4 *outV2 [[buffer(14)]], device uchar4 *outV3 [[buffer(15)]]) {
+  if (i >= n) return;
+  Scene S{accel, insts, subs, mats, indices, pos, attrs, texsets, lamps, classMats, classMap, tintMap, float2(0), 0, 0u};
+  Isect I; I.assume_geometry_type(geometry_type::triangle); I.force_opacity(forced_opacity::opaque); I.accept_any_intersection(false);
+  float3 p = pts[i].xyz;
+  const int N = 256;
+  float cv[6] = {0, 0, 0, 0, 0, 0}, cw[6] = {0, 0, 0, 0, 0, 0}, ca[6] = {0, 0, 0, 0, 0, 0}, co[6] = {0, 0, 0, 0, 0, 0}; float3 alb = 0; float nh = 0, back = 0;
+  Rng rng{pcg(i * 7919u + 17u)};
+  float3 ax = normalize(float3(rng.next() - 0.5f, rng.next() - 0.5f, rng.next() - 0.5f) + 1e-4f); float ang = rng.next() * 2 * PI;
+  for (int k = 0; k < N; k++) {
+    float z = 1 - 2 * (float(k) + 0.5f) / float(N), r = sqrt(max(0.0f, 1 - z * z)), ph = float(k) * 2.39996323f;
+    float3 d0 = float3(r * cos(ph), z, r * sin(ph));
+    float3 d = d0 * cos(ang) + cross(ax, d0) * sin(ang) + ax * dot(ax, d0) * (1 - cos(ang));   // 로드리게스 회전
+    float wv[6] = { max(d.x, 0.0f), max(-d.x, 0.0f), max(d.y, 0.0f), max(-d.y, 0.0f), max(d.z, 0.0f), max(-d.z, 0.0f) };
+    for (int a = 0; a < 6; a++) cw[a] += wv[a];
+    Hit h = I.intersect(ray(p, d, 0.0f, 2e5f), accel, 0x09u);
+    if (h.type == intersection_type::none) { for (int a = 0; a < 6; a++) cv[a] += wv[a]; continue; }
+    Surf s = surface(S, h, p, d, h.distance * 0.01f, float2(-1));
+    bool dbl = (s.flags & (F_DOUBLE | F_LEAF)) != 0;
+    InstData ins = insts[h.instance_id]; SubMesh sm = subs[ins.subBase + h.geometry_id]; uint base = sm.indexOffset + h.primitive_id * 3;
+    float4x3 M = h.object_to_world_transform;
+    float3 p0 = M * float4(float3(pos[indices[base] + sm.vertexBase]), 1), p1 = M * float4(float3(pos[indices[base + 1] + sm.vertexBase]), 1), p2 = M * float4(float3(pos[indices[base + 2] + sm.vertexBase]), 1);
+    float3 ng = cross(p1 - p0, p2 - p0); if (determinant(float3x3(M[0], M[1], M[2])) < 0) ng = -ng;
+    if (!dbl && dot(ng, d) > 0 && h.distance < 3.0f) back += 1;   // 가까운 뒷면 = 물체 속
+    float3 ab = s.base * (1 - s.metal);
+    alb += ab; nh += 1;
+    for (int a = 0; a < 6; a++) { ca[a] += wv[a] * luminance(ab); co[a] += wv[a]; }   // 축 반구 안 가린 면 알베도 (코사인 가중): 벽 앞 칸은 벽 자신도 맞으므로 구 전체 평균은 벽에 되비침을 크게 셈
+  }
+  float bf = back / float(N);
+  float valid = saturate(1 - (bf - 0.08f) / 0.17f);
+  float c[6]; for (int a = 0; a < 6; a++) c[a] = cw[a] > 0 ? cv[a] / cw[a] : 1;
+  auto q = [](float x) { return uchar(saturate(x) * 255 + 0.5f); };
+  outV[i] = uchar4(q(c[0]), q(c[1]), q(c[2]), q(c[3]));
+  float oa[6]; for (int a = 0; a < 6; a++) oa[a] = co[a] > 0 ? ca[a] / co[a] : 0.15f;
+  outV2[i] = uchar4(q(c[4]), q(c[5]), q(oa[4] * 2), q(oa[5] * 2));   // 알베도 x 2 (0..0.5)
+  outV3[i] = uchar4(q(oa[0] * 2), q(oa[1] * 2), q(oa[2] * 2), q(oa[3] * 2));
+  float3 a = nh > 0 ? alb / nh : float3(0.15f);
+  outA[i] = uchar4(q(a.x), q(a.y), q(a.z), q(valid));
 }

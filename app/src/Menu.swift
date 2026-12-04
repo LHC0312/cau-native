@@ -5,7 +5,7 @@ import AppKit
 struct GameSettings {
   static let d = UserDefaults.standard
   // 화질: 0 자동, 1 낮음 (렌더 0.25), 2 보통 (0.333), 3 높음 (0.5), 4 매우 높음 (0.67)
-  static let qualityScales: [Float] = [0, 0.25, 0.333, 0.5, 0.67]
+  static var qualityScales: [Float] { World.raster ? [0, 0.4, 0.5, 0.67, 0.85] : [0, 0.25, 0.333, 0.5, 0.67] }   // 래스터는 화소 비용이 작아 높게
   static let qualityNames = ["자동", "낮음", "보통", "높음", "매우 높음"]
   static func get<T>(_ k: String, _ def: T) -> T { (d.object(forKey: "cau." + k) as? T) ?? def }
   static func set(_ k: String, _ v: Any) { d.set(v, forKey: "cau." + k) }
@@ -60,6 +60,7 @@ final class MenuOverlay: NSView {
     switch page {
     case 1:
       views.append(label("설정", size: 22, bold: true))
+      views.append(row("렌더러", seg(["경로 추적", "래스터"], GameSettings.get("renderer", World.raster ? 1 : 0), 7)))   // 12-04: 다시 켜면 적용 (세계 짓기가 다름)
       views.append(row("화질", seg(GameSettings.qualityNames, g.qualityIndex, 1)))
       views.append(row("프레임 보간", seg(["끔", "켬"], g.interpOn ? 1 : 0, 2)))
       views.append(row("출력 배율", seg(["0.5", "0.67", "1"], g.displayScale < 0.6 ? 0 : (g.displayScale < 0.9 ? 1 : 2), 3)))
@@ -107,6 +108,7 @@ final class MenuOverlay: NSView {
     case 4: g.r.season = i; g.r.accumN = 0; GameSettings.set("season", i)
     case 5: g.r.forceNight = [-1, 1, 0][i]; g.r.skyDirty = true; g.r.accumN = 0; GameSettings.set("night", g.r.forceNight)
     case 6: g.hud.isHidden = i == 0; GameSettings.set("hud", i == 1)
+    case 7: GameSettings.set("renderer", i); log("렌더러 \(i == 1 ? "래스터" : "경로 추적") -> 다시 켜면 적용")
     default: break
     }
     g.lastMove = CACurrentMediaTime()

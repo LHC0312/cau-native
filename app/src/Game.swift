@@ -71,7 +71,7 @@ final class GameView: NSView {
   }
   func makeInterp(_ rs: SIMD2<Int>, _ out: SIMD2<Int>) {
     fi = nil; fiValid = false; fiShowReal = false
-    guard interpOn, r.denoiser != nil, MTLFXFrameInterpolatorDescriptor.supportsDevice(r.device) else { return }
+    guard interpOn, r.denoiser != nil || r.raster != nil, MTLFXFrameInterpolatorDescriptor.supportsDevice(r.device) else { return }
     let fd = MTLFXFrameInterpolatorDescriptor()
     fd.colorTextureFormat = .rgba16Float; fd.outputTextureFormat = .rgba16Float; fd.depthTextureFormat = .depth32Float; fd.motionTextureFormat = .rg16Float
     fd.inputWidth = rs.x; fd.inputHeight = rs.y; fd.outputWidth = out.x; fd.outputHeight = out.y
@@ -149,7 +149,8 @@ final class GameView: NSView {
     // 0.3 s 넘게 멈추면 누적 (경로 추적 기준 화질로 수렴)
     // 12-03: 멈추자마자 누적 날것 (1~수십 장) 을 보여 자글거렸음 (사용자 "조금이라도 멈추면 자글거려") -> 0.6 초는 노이즈 제거를 이어 깨끗한 화면을 만들고,
     //  그 뒤 누적하는 동안 그 화면을 그대로 보여 주다 누적 128 -> 512 장에서 천천히 섞어 기준 화질로 (노이즈 제거기가 없으면 옛 방식)
-    let accumulate = (now - lastMove) > 0.6 && stillFrames > 20
+    let accumulate = r.raster == nil && (now - lastMove) > 0.6 && stillFrames > 20   // 래스터: 누적 없음
+    if r.raster != nil && stillFrames > 90 && !autoMove { return }   // 래스터: 1.5 초 멈추면 시간 확대가 다 모였으니 그리지 않음 (GPU 쉼)
     // 12-03 자동 해상도: 움직이는 동안 1.5 초마다 실제 그린 fps 를 재서 55 넘으면 렌더 배율 올림 (자글거림 줄임), 30 밑이면 내림. 상한 = maxScale (M3 이상 0.5, M1/M2 0.35)
     if accumulate || rendered < 150 || now - lastAdaptT > 3 { lastAdaptT = now; lastAdaptN = rendered }   // 시작 예열 (빛 캐시 / 노이즈 제거 첫 프레임) 은 뺌
     else if now - lastAdaptT > 1.5 {
@@ -330,7 +331,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
   func applicationDidFinishLaunching(_ n: Notification) {
     let v = make()
     window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1600, height: 900), styleMask: [.titled, .closable, .resizable, .miniaturizable], backing: .buffered, defer: false)
-    window.title = "CAU — 실시간 경로 추적"; window.contentView = v; window.acceptsMouseMovedEvents = true; window.center(); window.makeKeyAndOrderFront(nil)
+    window.title = World.raster ? "CAU — 래스터" : "CAU — 실시간 경로 추적"; window.contentView = v; window.acceptsMouseMovedEvents = true; window.center(); window.makeKeyAndOrderFront(nil)
     window.makeFirstResponder(v)
     NSApp.activate(ignoringOtherApps: true)
     UpdateCheck.run()   // 12-04: 새 판 알림 (Update.swift)
