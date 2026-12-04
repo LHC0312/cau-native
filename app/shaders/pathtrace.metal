@@ -623,14 +623,14 @@ kernel void pathTrace(uint2 gid [[thread_position_in_grid]],
       if (dbg == 5u || dbg == 6u || dbg == 7u) { uint id = dbg == 7u ? h.geometry_id : (dbg == 6u ? (h.instance_id >> 12) : h.instance_id); L = float3(float(id & 15u), float((id >> 4) & 15u), float((id >> 8) & 15u)) * (1.0f / 15.0f) * 16.0f; primT = -1; break; }   // 인스턴스 번호 (12 비트, CAU_LIN 로 읽음)
       if (dbg == 4u) { float3 nn = dot(s.ng, rd) > 0 ? -s.ng : s.ng; L = (nn * 0.5f + 0.5f) * 8.0f; primT = -1; break; }   // 첫 면 기하 법선 (카메라 쪽)
       if (dbg == 14u && b > 0) { break; }   // 측정 14: 무엇에 맞으면 0
-      if (dbg == 15u) {   // 측정 15: 이 점에서 바로 굽는 식 (마스크 9, 유리 열림) 코사인 열림: R = 법선 0.4 m 밀기, G = 밀기 없음, B = 0.4 m + 기하 법선
+      if (dbg == 15u) {   // 측정 15: 이 점에서 바로 굽는 식 (마스크 9, 유리 열림) 코사인 열림: R / G / B = 법선으로 1 / 2 / 0.4 m 민 점
         float3 nn = s.n; float acc[3] = {0, 0, 0};
         for (int k = 0; k < 64; k++) {
           float u1 = (float(k) + rng.next()) / 64.0f, ph = 2 * PI * rng.next(); float rr = sqrt(u1);
           for (int m = 0; m < 3; m++) {
             float3 nb = m == 2 ? (dot(s.ng, nn) > 0 ? s.ng : -s.ng) : nn; float3 T, Bv; basis(nb, T, Bv);
             float3 d = T * (rr * cos(ph)) + Bv * (rr * sin(ph)) + nb * sqrt(1 - u1);
-            float3 o = m == 1 ? offsetRay(s.p, s.ng) : s.p + nb * 0.4f;
+            float3 o = s.p + nn * (m == 0 ? 1.0f : (m == 1 ? 2.0f : 0.4f)); nb = nn;   // 12-05: R = 1 m, G = 2 m, B = 0.4 m 밀기 (칸 거리 영향)
             if (d.y > 0 && I.intersect(ray(o, d, 0.0f, 2e5f), accel, 0x09u).type == intersection_type::none) acc[m] += 1;
           }
         }
@@ -834,13 +834,13 @@ kernel void bakeProbes(uint i [[thread_position_in_grid]], constant uint &n [[bu
                        instance_acceleration_structure accel [[buffer(4)]], device const InstData *insts [[buffer(5)]], device const SubMesh *subs [[buffer(6)]], device const Material *mats [[buffer(7)]],
                        device const uint *indices [[buffer(8)]], device const packed_float3 *pos [[buffer(9)]], device const VAttr *attrs [[buffer(10)]], device const TexSet *texsets [[buffer(11)]],
                        device const Material *classMats [[buffer(12)]], device const Lamp *lamps [[buffer(13)]], texture2d<uint> classMap [[texture(11)]], texture2d<float> tintMap [[texture(12)]],
-                       device uchar4 *outV2 [[buffer(14)]], device uchar4 *outV3 [[buffer(15)]]) {
+                       device uchar4 *outV2 [[buffer(14)]], device uchar4 *outV3 [[buffer(15)]], device uchar4 *outV4 [[buffer(16)]], device uchar4 *outV5 [[buffer(17)]]) {
   if (i >= n) return;
   Scene S{accel, insts, subs, mats, indices, pos, attrs, texsets, lamps, classMats, classMap, tintMap, float2(0), 0, 0u};
   Isect I; I.assume_geometry_type(geometry_type::triangle); I.force_opacity(forced_opacity::opaque); I.accept_any_intersection(false);
   float3 p = pts[i].xyz;
   const int N = 256;
-  float cv[6] = {0, 0, 0, 0, 0, 0}, cw[6] = {0, 0, 0, 0, 0, 0}, ca[6] = {0, 0, 0, 0, 0, 0}, co[6] = {0, 0, 0, 0, 0, 0}; float3 alb = 0; float nh = 0, back = 0;
+  float cv[6] = {0, 0, 0, 0, 0, 0}, cw[6] = {0, 0, 0, 0, 0, 0}, ca[6] = {0, 0, 0, 0, 0, 0}, cs[6] = {0, 0, 0, 0, 0, 0}, co[6] = {0, 0, 0, 0, 0, 0}; float3 alb = 0; float nh = 0, back = 0;
   Rng rng{pcg(i * 7919u + 17u)};
   float3 ax = normalize(float3(rng.next() - 0.5f, rng.next() - 0.5f, rng.next() - 0.5f) + 1e-4f); float ang = rng.next() * 2 * PI;
   for (int k = 0; k < N; k++) {
@@ -849,27 +849,39 @@ kernel void bakeProbes(uint i [[thread_position_in_grid]], constant uint &n [[bu
     float3 d = d0 * cos(ang) + cross(ax, d0) * sin(ang) + ax * dot(ax, d0) * (1 - cos(ang));   // 로드리게스 회전
     float wv[6] = { max(d.x, 0.0f), max(-d.x, 0.0f), max(d.y, 0.0f), max(-d.y, 0.0f), max(d.z, 0.0f), max(-d.z, 0.0f) };
     for (int a = 0; a < 6; a++) cw[a] += wv[a];
-    Hit h = I.intersect(ray(p, d, 0.0f, 2e5f), accel, 0x09u);
-    if (h.type == intersection_type::none) { for (int a = 0; a < 6; a++) cv[a] += wv[a]; continue; }
-    Surf s = surface(S, h, p, d, h.distance * 0.01f, float2(-1));
+    // 12-05: 유리 마스크 (2) 도 맞힘. 캠퍼스 땅 타일처럼 재질 목록에 물이 섞인 물체는 통째로 마스크 2 라, 마스크 9 로 굽던 판은 땅을 뚫고 아래 반구가 열려 벽이 밝았음
+    //  -> 맞은 면이 진짜 유리 / 물이면 지나감 (네 번까지)
+    float3 o = p; Hit h; Surf s; bool open = false;
+    for (int pass = 0; ; pass++) {
+      h = I.intersect(ray(o, d, 0.0f, 2e5f), accel, 0x0Bu);
+      if (h.type == intersection_type::none) { open = true; break; }
+      s = surface(S, h, o, d, h.distance * 0.01f, float2(-1));
+      if (!(s.flags & (F_GLASS | F_WATER)) || pass >= 3) break;
+      o = s.p + d * 0.01f;
+    }
+    if (open) { for (int a = 0; a < 6; a++) cv[a] += wv[a]; continue; }
     bool dbl = (s.flags & (F_DOUBLE | F_LEAF)) != 0;
     InstData ins = insts[h.instance_id]; SubMesh sm = subs[ins.subBase + h.geometry_id]; uint base = sm.indexOffset + h.primitive_id * 3;
     float4x3 M = h.object_to_world_transform;
     float3 p0 = M * float4(float3(pos[indices[base] + sm.vertexBase]), 1), p1 = M * float4(float3(pos[indices[base + 1] + sm.vertexBase]), 1), p2 = M * float4(float3(pos[indices[base + 2] + sm.vertexBase]), 1);
     float3 ng = cross(p1 - p0, p2 - p0); if (determinant(float3x3(M[0], M[1], M[2])) < 0) ng = -ng;
+    float3 nf = normalize(ng); if (dot(nf, d) > 0) nf = -nf;   // 광선 쪽 (보이는 쪽) 법선
     if (!dbl && dot(ng, d) > 0 && h.distance < 3.0f) back += 1;   // 가까운 뒷면 = 물체 속
     float3 ab = s.base * (1 - s.metal);
     alb += ab; nh += 1;
-    for (int a = 0; a < 6; a++) { ca[a] += wv[a] * luminance(ab); co[a] += wv[a]; }   // 축 반구 안 가린 면 알베도 (코사인 가중): 벽 앞 칸은 벽 자신도 맞으므로 구 전체 평균은 벽에 되비침을 크게 셈
+    bool upF = nf.y > 0.5f;   // 12-05: 위를 보는 가린 면 (땅 / 지붕: 수평 해 조도) 과 세운 / 아래 보는 면 (벽 / 잎 밑: 해를 덜 받음) 을 나눔 — 길 위쪽 가린 면을 땅처럼 셈해 열린 길 되비침이 6 배였음
+    for (int a = 0; a < 6; a++) { if (upF) ca[a] += wv[a] * luminance(ab); else cs[a] += wv[a] * luminance(ab) * saturate(1.0f + 2.0f * nf.y); co[a] += wv[a]; }   // 아래 보는 면은 0 쪽으로   // 축 반구 안 가린 면 알베도 (코사인 가중): 벽 앞 칸은 벽 자신도 맞으므로 구 전체 평균은 벽에 되비침을 크게 셈
   }
   float bf = back / float(N);
   float valid = saturate(1 - (bf - 0.08f) / 0.17f);
   float c[6]; for (int a = 0; a < 6; a++) c[a] = cw[a] > 0 ? cv[a] / cw[a] : 1;
   auto q = [](float x) { return uchar(saturate(x) * 255 + 0.5f); };
   outV[i] = uchar4(q(c[0]), q(c[1]), q(c[2]), q(c[3]));
-  float oa[6]; for (int a = 0; a < 6; a++) oa[a] = co[a] > 0 ? ca[a] / co[a] : 0.15f;
+  float oa[6], os[6]; for (int a = 0; a < 6; a++) { oa[a] = co[a] > 0 ? ca[a] / co[a] : 0.15f; os[a] = co[a] > 0 ? cs[a] / co[a] : 0.0f; }
   outV2[i] = uchar4(q(c[4]), q(c[5]), q(oa[4] * 2), q(oa[5] * 2));   // 알베도 x 2 (0..0.5)
   outV3[i] = uchar4(q(oa[0] * 2), q(oa[1] * 2), q(oa[2] * 2), q(oa[3] * 2));
+  outV4[i] = uchar4(q(os[0] * 2), q(os[1] * 2), q(os[2] * 2), q(os[3] * 2));
+  outV5[i] = uchar4(q(os[4] * 2), q(os[5] * 2), 0, 0);
   float3 a = nh > 0 ? alb / nh : float3(0.15f);
   outA[i] = uchar4(q(a.x), q(a.y), q(a.z), q(valid));
 }

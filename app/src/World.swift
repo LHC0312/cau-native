@@ -212,11 +212,11 @@ final class World {
       raws.append(r); if World.raster && coll { craws.append(r) }
       insts.append(InstData(subBase: UInt32(sb), matBase: UInt32(mb), flags: (o.tints.isEmpty ? 0 : o.tintMode) | (o.flagsX.isEmpty ? 0 : o.flagsX[i]), tint: o.tints.isEmpty ? 0 : o.tints[i]))
     }
-    var objFirst = [Int](), objSub = [Int]()
+    var objFirst = [Int](), objSub = [Int](), objMat = [Int]()
     for o in B.objs {
       objFirst.append(raws.count)
       let G = B.geos[o.geo]
-      let matBase = mats.count; mats.append(contentsOf: o.mats)
+      let matBase = mats.count; mats.append(contentsOf: o.mats); objMat.append(matBase)
       if geoSubBase[o.geo] < 0 {
         geoSubBase[o.geo] = subs.count
         for gr in G.groups { subs.append(SubMesh(indexOffset: UInt32(gr.indexOffset), vertexBase: UInt32(G.vertexBase), matSlot: UInt32(max(0, gr.mat)), flags: G.hasN ? 1 : 0)) }
@@ -236,6 +236,13 @@ final class World {
         for gr in G.groups { subs.append(SubMesh(indexOffset: UInt32(gr.indexOffset), vertexBase: UInt32(G.vertexBase), matSlot: UInt32(max(0, gr.mat)), flags: G.hasN ? 1 : 0)) }
       }
       rm.finish(B, objFirst: objFirst, objSub: objSub, subs: &subs)
+      // 12-05 나무 임포스터 굽기용: 원형마다 물체 틀 그대로 (단위 행렬) 인스턴스 하나 (그리기 목록 / TLAS 에는 안 들어감)
+      for r in rm.objs where r.name.hasPrefix("tree|") && r.count > 1 {
+        guard let oi = B.objs.firstIndex(where: { $0.name == r.name && $0.geo == r.geo }) else { continue }
+        r.impInst = raws.count
+        raws.append(RawInstance(m: (1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0), options: 0, mask: 0x01, iftOffset: 0, asIndex: 0))
+        insts.append(InstData(subBase: UInt32(objSub[oi]), matBase: UInt32(objMat[oi]), flags: 0, tint: 0))
+      }
     }
     subCount = subs.count
     instanceCount = raws.count

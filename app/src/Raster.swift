@@ -23,6 +23,8 @@ final class RObj {
   var lodTris: [Int] = []
   var maxL = 99                    // 이보다 먼 LOD 가 필요하면 안 그림 (잔디: 땅 질감이 맡음)
   var maxShadowC = 3               // 이 캐스케이드까지만 그림자를 드리움 (잔디 0, 관목 / 화단 1)
+  var impInst = -1, impSlot = -1   // 12-05 나무 임포스터: 굽기용 단위 행렬 인스턴스, 지도 칸
+  var protoC = SIMD3<Float>(0, 0, 0), protoR: Float = 1
 }
 
 // 세계 짓기 단계 (World.upload 가 부름)
@@ -87,6 +89,7 @@ final class RasterMeta {
         var levels: [[RDraw]] = [drawsFor(G, subBase: objSub[oi], glassOK: true)]
         for lg in lodOf[o.geo] ?? [] { levels.append(drawsFor(B.geos[lg], subBase: lodSubBase[lg]!, glassOK: false)) }
         r.lods = levels; r.leafSize = leafSize[o.geo] ?? 0
+        r.protoC = (geoLo[o.geo] + geoHi[o.geo]) / 2; r.protoR = length(geoHi[o.geo] - geoLo[o.geo]) / 2
         r.lodTris = levels.map { $0.reduce(0) { $0 + $1.triCount } }
         r.veg = RasterPrep.isVeg(o.name)
         if RasterPrep.isBlade(o.name) { r.maxL = levels.count - 1; r.maxShadowC = 0; r.leafSize *= 0.12 }   // 풀잎: LOD 는 폭 (잎 길이의 약 1/8) 이 화소보다 작아질 때
@@ -293,6 +296,8 @@ func octDecodeCPU(_ p: UInt32) -> SIMD3<Float> {
   return normalize(n)
 }
 
+struct ImpPassC { var vp: simd_float4x4; var camPos: SIMD4<Float>; var dirL: SIMD4<Float> }
+struct ImpDrawC { var cr: SIMD4<Float>; var slot: UInt32; var p0: UInt32 = 0, p1: UInt32 = 0, p2: UInt32 = 0 }
 // 셰이딩 상수 (raster.metal RShade 와 1:1)
 struct RShade {
   var shadowVP: (simd_float4x4, simd_float4x4, simd_float4x4, simd_float4x4) = (matrix_identity_float4x4, matrix_identity_float4x4, matrix_identity_float4x4, matrix_identity_float4x4)
@@ -303,26 +308,27 @@ struct RShade {
   var tune = SIMD4<Float>(1.0, 0.6, 4, 0)
   var tune2 = SIMD4<Float>(1.0, 1.5, 1, 1)
   var vpJ = matrix_identity_float4x4, invVpJ = matrix_identity_float4x4, view = matrix_identity_float4x4
-  var projP = SIMD4<Float>(1, 1, 0.05, 1.0)
+  var projP = SIMD4<Float>(1, 1, 0.05, 0.5)   // w = GTAO 반지름 (12-05: 1 m 는 프로브와 겹쳐 차 / 수관을 25~30 % 더 어둡게 함)
 }
 
 // 하늘 가림 프로브 자료 (data/probes/skyvis.bin, lzfse): 머리 64 B ("CAUP3 ...") + 기둥 바닥 높이 (float) + 축 열림 (+x -x +y -y) (uchar4) + (+z -z 열림, +z -z 가린 면 알베도 x2) (uchar4)
-//  + 축 가린 면 알베도 x2 (+x -x +y -y) (uchar4) + 가린 면 평균 알베도 rgb / 쓸 수 있음 (uchar4)
+//  + 축 위를 보는 가린 면 알베도 x2 (+x -x +y -y) (uchar4) + 축 세운 / 아래 보는 가린 면 알베도 x2 (+x -x +y -y) (uchar4) + (+z -z) (uchar2) + 가린 면 평균 알베도 rgb / 쓸 수 있음 (uchar4)
+//  V2 의 zw = 위를 보는 가린 면 (+z -z). 12-05 CAUP4
 enum ProbeFile {
   static let levels: [Float] = [0.3, 1.2, 2.5, 4.5, 7, 10, 14, 19, 26, 35, 47, 62]
   static let x0: Float = -560, z0: Float = -230, d: Float = 2, nx = 421, nz = 456
   static func path(_ root: URL) -> URL { root.appendingPathComponent("data/probes/skyvis.bin") }
-  struct Loaded { var base: [Float]; var v: Data; var v2: Data; var v3: Data; var a: Data; var stamp: String }
+  struct Loaded { var base: [Float]; var v: Data; var v2: Data; var v3: Data; var v4: Data; var v5: Data; var a: Data; var stamp: String }
   static func load(_ root: URL) -> Loaded? {
     guard let raw = try? Data(contentsOf: path(root)), let d = try? (raw as NSData).decompressed(using: .lzfse) as Data else { return nil }
     let n = nx * nz * levels.count
     guard d.count > 64 else { return nil }
     let hdr = String(data: d.prefix(64), encoding: .utf8)?.trimmingCharacters(in: CharacterSet(charactersIn: "\0 ")) ?? ""
     let nb = nx * nz * 4
-    guard hdr.hasPrefix("CAUP3"), d.count == 64 + nb + n * 16 else { log("프로브 파일 판 / 크기 다름 (\(hdr)) -> cau bakeprobes 로 다시 구움"); return nil }
+    guard hdr.hasPrefix("CAUP4"), d.count == 64 + nb + n * 22 else { log("프로브 파일 판 / 크기 다름 (\(hdr)) -> cau bakeprobes 로 다시 구움"); return nil }
     let base = d.subdata(in: 64..<(64 + nb)).withUnsafeBytes { Array($0.bindMemory(to: Float.self)) }
     let o = 64 + nb
-    return Loaded(base: base, v: d.subdata(in: o..<(o + n * 4)), v2: d.subdata(in: (o + n * 4)..<(o + n * 8)), v3: d.subdata(in: (o + n * 8)..<(o + n * 12)), a: d.subdata(in: (o + n * 12)..<d.count), stamp: hdr)
+    return Loaded(base: base, v: d.subdata(in: o..<(o + n * 4)), v2: d.subdata(in: (o + n * 4)..<(o + n * 8)), v3: d.subdata(in: (o + n * 8)..<(o + n * 12)), v4: d.subdata(in: (o + n * 12)..<(o + n * 16)), v5: d.subdata(in: (o + n * 16)..<(o + n * 18)), a: d.subdata(in: (o + n * 18)..<d.count), stamp: hdr)
   }
 }
 
@@ -339,7 +345,7 @@ final class RasterRenderer {
   var cascadeR: [Float] = [14, 56, 220, 800]
   var cascadeAt: [SIMD3<Float>?] = [nil, nil, nil, nil]
   var cascadeSun: [SIMD3<Float>] = [.zero, .zero, .zero, .zero]
-  var probeV: MTLTexture!, probeV2: MTLTexture!, probeV3: MTLTexture!, probeA: MTLTexture!, probeB: MTLTexture!
+  var probeV: MTLTexture!, probeV2: MTLTexture!, probeV3: MTLTexture!, probeV4: MTLTexture!, probeV5: MTLTexture!, probeA: MTLTexture!, probeB: MTLTexture!
   var skyIrr: MTLTexture!, skyIrrPSO: MTLComputePipelineState!, skyIrrKey = ""
   var skyRad: MTLTexture!, skyRadPSO: MTLComputePipelineState!
   var skyBuf: MTLBuffer!
@@ -347,7 +353,7 @@ final class RasterRenderer {
   var lists: [MTLBuffer] = []; var listIdx = 0
   var scaler: MTLFXTemporalScaler?
   var RS = RShade()
-  var lodK: Float = Float(ProcessInfo.processInfo.environment["CAU_LODK"] ?? "6") ?? 6   // 잎 하나가 이 화소보다 작아지면 다음 LOD (12-04 M1 재고 3 -> 6: 삼각형 1780 만 -> 1060 만)
+  var lodK: Float = Float(ProcessInfo.processInfo.environment["CAU_LODK"] ?? "4") ?? 4   // 잎 하나가 이 화소보다 작아지면 다음 LOD (12-04 M1 재고 3 -> 6, 12-05 먼 나무를 임포스터로 돌리고 4: 6 은 중간 나무 잎이 큰 카드로 보였음)
   var stats = (tris: 0, draws: 0, inst: 0, shadowTris: 0)
   var cullMs = 0.0
 
@@ -379,7 +385,63 @@ final class RasterRenderer {
     let cap = (r.world.instanceCount * 5 + 4096) * 4
     for _ in 0..<3 { lists.append(device.makeBuffer(length: cap, options: .storageModeShared)!) }
     loadProbes(root)
+    // 12-05 임포스터 파이프라인 + 굽기
+    let id = MTLRenderPipelineDescriptor(); id.vertexFunction = lib.makeFunction(name: "impVS"); id.fragmentFunction = lib.makeFunction(name: "impFS")
+    id.colorAttachments[0].pixelFormat = .rg32Uint; id.depthAttachmentPixelFormat = .depth32Float; impPSO = try device.makeRenderPipelineState(descriptor: id)
+    let isd = MTLRenderPipelineDescriptor(); isd.vertexFunction = lib.makeFunction(name: "impVS"); isd.fragmentFunction = lib.makeFunction(name: "impShadowFS"); isd.depthAttachmentPixelFormat = .depth32Float
+    impShadowPSO = try device.makeRenderPipelineState(descriptor: isd)
+    impBakePSO = try device.makeComputePipelineState(function: lib.makeFunction(name: "impBake")!)
+    bakeImpostors()
   }
+
+  func bakeImpostors() {
+    let t0 = Date()
+    let trees = meta.objs.filter { $0.impInst >= 0 }
+    for (k, o) in trees.enumerated() { o.impSlot = k }
+    let A = 512, nS = max(1, trees.count)
+    func arr(_ f: MTLPixelFormat) -> MTLTexture { let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: f, width: A, height: A, mipmapped: false); d.textureType = .type2DArray; d.arrayLength = nS; d.usage = [.shaderRead, .shaderWrite]; d.storageMode = .private; return device.makeTexture(descriptor: d)! }
+    impA = arr(.rgba8Unorm); impN = arr(.rgba8Unorm)
+    if trees.isEmpty { return }
+    func tex(_ f: MTLPixelFormat) -> MTLTexture { let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: f, width: A, height: A, mipmapped: false); d.usage = [.renderTarget, .shaderRead]; d.storageMode = .private; return device.makeTexture(descriptor: d)! }
+    let v = tex(.rg32Uint), dz = tex(.depth32Float)
+    let lb = device.makeBuffer(length: 4 * trees.count, options: .storageModeShared)!
+    for (k, o) in trees.enumerated() { lb.contents().assumingMemoryBound(to: UInt32.self)[k] = UInt32(o.impInst) }
+    let W = r.world
+    for (k, o) in trees.enumerated() {
+      let cb = r.queue.makeCommandBuffer()!
+      let rp = MTLRenderPassDescriptor()
+      rp.colorAttachments[0].texture = v; rp.colorAttachments[0].loadAction = .clear; rp.colorAttachments[0].clearColor = MTLClearColor(red: 4294967295, green: 4294967295, blue: 0, alpha: 0); rp.colorAttachments[0].storeAction = .store
+      rp.depthAttachment.texture = dz; rp.depthAttachment.loadAction = .clear; rp.depthAttachment.clearDepth = 0; rp.depthAttachment.storeAction = .dontCare
+      let e = cb.makeRenderCommandEncoder(descriptor: rp)!
+      e.setRenderPipelineState(visPSO); e.setDepthStencilState(dsWrite); e.setCullMode(.none)
+      e.setVertexBuffer(W.posBuf, offset: 0, index: 0); e.setVertexBuffer(W.xfBuf, offset: 0, index: 1); e.setVertexBuffer(lb, offset: 0, index: 2)
+      let c = o.protoC, R = o.protoR
+      for j in 0..<8 { for i in 0..<8 {
+        let dv = RasterRenderer.hemiOctDec(SIMD2((Float(i) + 0.5) / 8, (Float(j) + 0.5) / 8))
+        let up0: SIMD3<Float> = abs(dv.y) > 0.99 ? SIMD3(0, 0, 1) : SIMD3(0, 1, 0)
+        let view = lookTo(eye: c + dv * (2 * R), fwd: -dv, up: up0)
+        let pr = simd_float4x4(columns: (SIMD4(1 / R, 0, 0, 0), SIMD4(0, 1 / R, 0, 0), SIMD4(0, 0, 1 / (4 * R), 0), SIMD4(0, 0, 1, 1)))   // 역 Z 정사영 (가까울수록 큼)
+        var V = pr * view; e.setVertexBytes(&V, length: 64, index: 3)
+        e.setViewport(MTLViewport(originX: Double(i * 64), originY: Double(j * 64), width: 64, height: 64, znear: 0, zfar: 1))
+        _ = encodeDraws(e, [Batch(draws: o.lods[0], n: 1, off: k)], glass: false, frag: true)
+      } }
+      e.endEncoding()
+      let ce = cb.makeComputeCommandEncoder()!
+      var Uc = r.U; var cr = SIMD4(c, R); var sl = UInt32(k)
+      ce.setComputePipelineState(impBakePSO); ce.setBytes(&Uc, length: MemoryLayout<Uniforms>.stride, index: 0)
+      ce.setBuffer(W.instBuf, offset: 0, index: 2); ce.setBuffer(W.subBuf, offset: 0, index: 3); ce.setBuffer(W.matBuf, offset: 0, index: 4)
+      ce.setBuffer(W.idxBuf, offset: 0, index: 5); ce.setBuffer(W.posBuf, offset: 0, index: 6); ce.setBuffer(W.attrBuf, offset: 0, index: 7)
+      if let tl = r.texLib, let b = tl.buf { ce.setBuffer(b, offset: 0, index: 8); ce.useResources(tl.textures, usage: .read) } else { ce.setBuffer(W.matBuf, offset: 0, index: 8) }
+      ce.setBuffer(r.classMats ?? W.matBuf, offset: 0, index: 9); ce.setBuffer(r.lampBuf ?? W.matBuf, offset: 0, index: 11)
+      ce.setBuffer(W.xfBuf, offset: 0, index: 12); ce.setBytes(&cr, length: 16, index: 13); ce.setBuffer(tabBuf, offset: 0, index: 15); ce.setBytes(&sl, length: 4, index: 16)
+      ce.setTexture(r.classMap ?? r.transLUT, index: 11); ce.setTexture(r.tintMap ?? r.transLUT, index: 12); ce.setTexture(v, index: 13); ce.setTexture(impA, index: 0); ce.setTexture(impN, index: 1)
+      ce.dispatchThreads(MTLSize(width: A, height: A, depth: 1), threadsPerThreadgroup: MTLSize(width: 8, height: 8, depth: 1)); ce.endEncoding()
+      cb.commit(); cb.waitUntilCompleted()
+      if cb.status == .error { log("임포스터 굽기 GPU 오류 \(cb.error.map { "\($0)" } ?? "?")") }
+    }
+    log(String(format: "나무 임포스터: 원형 %d, 지도 %dx%d x %d, %.2f s, LOD %d 단계부터", trees.count, A, A, trees.count, Date().timeIntervalSince(t0), impL))
+  }
+  static func hemiOctDec(_ uv: SIMD2<Float>) -> SIMD3<Float> { let p = uv * 2 - 1; let qx = (p.x + p.y) * 0.5, qz = (p.x - p.y) * 0.5; return normalize(SIMD3(qx, 1 - abs(qx) - abs(qz), qz)) }
 
   func loadProbes(_ root: URL) {
     func tex3(_ f: MTLPixelFormat, _ w: Int, _ h: Int, _ d: Int) -> MTLTexture { let t = MTLTextureDescriptor(); t.textureType = .type3D; t.pixelFormat = f; t.width = w; t.height = h; t.depth = d; t.usage = .shaderRead; t.storageMode = .shared; return device.makeTexture(descriptor: t)! }
@@ -389,7 +451,9 @@ final class RasterRenderer {
     if let P = ProbeFile.load(root) {
       let nx = ProbeFile.nx, nz = ProbeFile.nz, nl = L.count
       probeV = tex3(.rgba8Unorm, nx, nz, nl); probeV2 = tex3(.rgba8Unorm, nx, nz, nl); probeV3 = tex3(.rgba8Unorm, nx, nz, nl); probeA = tex3(.rgba8Unorm, nx, nz, nl)
-      for (t, dd) in [(probeV!, P.v), (probeV2!, P.v2), (probeV3!, P.v3)] { dd.withUnsafeBytes { t.replace(region: MTLRegionMake3D(0, 0, 0, nx, nz, nl), mipmapLevel: 0, slice: 0, withBytes: $0.baseAddress!, bytesPerRow: nx * 4, bytesPerImage: nx * nz * 4) } }
+      probeV4 = tex3(.rgba8Unorm, nx, nz, nl); probeV5 = tex3(.rg8Unorm, nx, nz, nl)
+      P.v5.withUnsafeBytes { probeV5.replace(region: MTLRegionMake3D(0, 0, 0, nx, nz, nl), mipmapLevel: 0, slice: 0, withBytes: $0.baseAddress!, bytesPerRow: nx * 2, bytesPerImage: nx * nz * 2) }
+      for (t, dd) in [(probeV!, P.v), (probeV2!, P.v2), (probeV3!, P.v3), (probeV4!, P.v4)] { dd.withUnsafeBytes { t.replace(region: MTLRegionMake3D(0, 0, 0, nx, nz, nl), mipmapLevel: 0, slice: 0, withBytes: $0.baseAddress!, bytesPerRow: nx * 4, bytesPerImage: nx * nz * 4) } }
       P.a.withUnsafeBytes { probeA.replace(region: MTLRegionMake3D(0, 0, 0, nx, nz, nl), mipmapLevel: 0, slice: 0, withBytes: $0.baseAddress!, bytesPerRow: nx * 4, bytesPerImage: nx * nz * 4) }
       let bd = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .r32Float, width: nx, height: nz, mipmapped: false); bd.usage = .shaderRead; bd.storageMode = .shared
       probeB = device.makeTexture(descriptor: bd)!
@@ -397,7 +461,7 @@ final class RasterRenderer {
       RS.probeDims = SIMD4(UInt32(nx), UInt32(nz), UInt32(nl), 1)
       log("하늘 가림 프로브: \(nx)x\(nz)x\(nl) (\(P.stamp))")
     } else {
-      probeV = tex3(.rgba8Unorm, 1, 1, 1); probeV2 = tex3(.rgba8Unorm, 1, 1, 1); probeV3 = tex3(.rgba8Unorm, 1, 1, 1); probeA = tex3(.rgba8Unorm, 1, 1, 1)
+      probeV = tex3(.rgba8Unorm, 1, 1, 1); probeV2 = tex3(.rgba8Unorm, 1, 1, 1); probeV3 = tex3(.rgba8Unorm, 1, 1, 1); probeV4 = tex3(.rgba8Unorm, 1, 1, 1); probeV5 = tex3(.rg8Unorm, 1, 1, 1); probeA = tex3(.rgba8Unorm, 1, 1, 1)
       let bd = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .r32Float, width: 1, height: 1, mipmapped: false); bd.usage = .shaderRead; probeB = device.makeTexture(descriptor: bd)!
       RS.probeDims = SIMD4(1, 1, 1, 0)
       log("하늘 가림 프로브 없음 (data/probes/skyvis.bin) -> 가림 없이 (cau bakeprobes 로 구움)")
@@ -426,7 +490,12 @@ final class RasterRenderer {
     return [r3 + r0, r3 - r0, r3 + r1, r3 - r1, r2, r3 - r2].map { $0 / max(length(SIMD3($0.x, $0.y, $0.z)), 1e-9) }
   }
 
-  struct Batch { var draws: [RDraw]; var n: Int; var off: Int; var o: Int = 0; var lod: Int = 0 }
+  struct Batch { var draws: [RDraw]; var n: Int; var off: Int; var o: Int = 0; var lod: Int = 0; var imp = false }
+  // 12-05 임포스터
+  var impPSO: MTLRenderPipelineState!, impShadowPSO: MTLRenderPipelineState!, impBakePSO: MTLComputePipelineState!
+  var impA: MTLTexture!, impN: MTLTexture!
+  var impL = Int(ProcessInfo.processInfo.environment["CAU_IMPL"] ?? "1") ?? 1   // 이 LOD 단계부터 임포스터 후보 (99 = 끔)
+  var impPx = Float(ProcessInfo.processInfo.environment["CAU_IMPPX"] ?? "32") ?? 32   // 나무 화면 반지름이 이 화소 밑이면 임포스터 (칸 64 텍셀 = 지름)
   static let rstat = ProcessInfo.processInfo.environment["CAU_RSTAT"] == "1"
   // 자르기 + LOD -> 그릴 묶음 (목록 버퍼 off 부터 씀). lodBias: 그림자 먼 캐스케이드는 거칠게
   // ortho > 0: 그림자 (정사영) 텍셀 크기 m -> 화소 발자국이 거리와 무관
@@ -434,7 +503,7 @@ final class RasterRenderer {
     @inline(__always) func sphereIn(_ s: SIMD4<Float>) -> Bool { for p in pl { if p.x * s.x + p.y * s.y + p.z * s.z + p.w < -s.w { return false } }; return true }
     @inline(__always) func boxIn(_ lo: SIMD3<Float>, _ hi: SIMD3<Float>) -> Bool {
       for p in pl { let q = SIMD3(p.x >= 0 ? hi.x : lo.x, p.y >= 0 ? hi.y : lo.y, p.z >= 0 ? hi.z : lo.z); if p.x * q.x + p.y * q.y + p.z * q.z + p.w < 0 { return false } }; return true }
-    var tmp = [[UInt32]](repeating: [], count: 8)
+    var tmp = [[UInt32]](repeating: [], count: 8); var tImp = [UInt32]()
     for (oi, o) in meta.objs.enumerated() {
       if shadowC >= 0 && o.maxShadowC < shadowC { continue }
       if !o.chunks.isEmpty {
@@ -452,8 +521,9 @@ final class RasterRenderer {
           let d = max(length(SIMD3(s.x, s.y, s.z) - cam), 0.1), fp = ortho > 0 ? max(ortho, d * pixAngle) : d * pixAngle
           if s.w / fp < o.cullPx * cullScale { continue }
           var L = 0
-          if o.leafSize > 0 && nl > 1 { let leafPx = o.leafSize * SC[i] / fp; L = leafPx >= lodK ? 0 : Int(log2(lodK / max(leafPx, 1e-6)).rounded(.up)); if L > o.maxL { continue }; L = min(nl - 1, L) }
+          if o.leafSize > 0 && nl > 1 { let K = o.maxL < 99 ? 1.0 : lodK; let leafPx = o.leafSize * SC[i] / fp; L = leafPx >= K ? 0 : Int(log2(K / max(leafPx, 1e-6)).rounded(.up)); if L > o.maxL { continue }; L = min(nl - 1, L) }   // 풀잎은 폭 1 화소 기준 (12-05: 4 화소면 몇 m 밖 잔디가 사라져 바닥이 밋밋)
           L = min(nl - 1, L + lodBias)
+          if o.impSlot >= 0 && L >= impL && s.w / fp < impPx { tImp.append(UInt32(o.first + i)); continue }   // 화면 반지름이 칸 해상도 (64 텍셀 / 지름) 보다 작을 때만: 크게 보이면 모자이크
           tmp[L].append(UInt32(o.first + i))
         }
       } }
@@ -462,13 +532,29 @@ final class RasterRenderer {
         tmp[L].withUnsafeBufferPointer { (list + off).update(from: $0.baseAddress!, count: n) }
         out.append(Batch(draws: o.lods[L], n: n, off: off, o: oi, lod: L)); off += n
       }
+      if !tImp.isEmpty {
+        let n = tImp.count; tImp.withUnsafeBufferPointer { (list + off).update(from: $0.baseAddress!, count: n) }
+        out.append(Batch(draws: [], n: n, off: off, o: oi, lod: 7, imp: true)); off += n; tImp.removeAll(keepingCapacity: true)
+      }
     }
+  }
+
+  // 임포스터 사각형 (인스턴스마다 2 삼각형). pso 를 바꾸고 끝나면 되돌림
+  func encodeImpostors(_ e: MTLRenderCommandEncoder, _ batches: [Batch], shadow: Bool, pass: ImpPassC, back: MTLRenderPipelineState) {
+    var P = pass; var any = false
+    for b in batches where b.imp {
+      if !any { e.setRenderPipelineState(shadow ? impShadowPSO : impPSO); e.setVertexBytes(&P, length: MemoryLayout<ImpPassC>.stride, index: 3); e.setFragmentTexture(impA, index: 0); any = true }
+      let o = meta.objs[b.o]; var D = ImpDrawC(cr: SIMD4(o.protoC, o.protoR), slot: UInt32(o.impSlot))
+      e.setVertexBytes(&D, length: MemoryLayout<ImpDrawC>.stride, index: 4)
+      e.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 6, instanceCount: b.n, baseInstance: b.off); stats.draws += 1
+    }
+    if any { e.setRenderPipelineState(back) }
   }
 
   func encodeDraws(_ e: MTLRenderCommandEncoder, _ batches: [Batch], glass: Bool?, frag: Bool) -> Int {
     var tris = 0
     let ib = r.world.idxBuf!
-    for b in batches {
+    for b in batches where !b.imp {
       for d in b.draws {
         if let g = glass, d.glass != g { continue }
         if frag { var t = d.tab; e.setFragmentBytes(&t, length: 4, index: 0) }
@@ -534,6 +620,7 @@ final class RasterRenderer {
       e.setVertexBuffer(r.world.posBuf, offset: 0, index: 0); e.setVertexBuffer(r.world.xfBuf, offset: 0, index: 1); e.setVertexBuffer(list, offset: 0, index: 2)
       var V = vp; e.setVertexBytes(&V, length: 64, index: 3)
       stats.shadowTris = encodeDraws(e, sb, glass: false, frag: false)
+      encodeImpostors(e, sb, shadow: true, pass: ImpPassC(vp: vp, camPos: SIMD4(0, 0, 0, 1), dirL: SIMD4(sunD, 0)), back: shadowPSO)
       e.endEncoding()
     }
     split(0)
@@ -547,6 +634,7 @@ final class RasterRenderer {
       e.setVertexBuffer(r.world.posBuf, offset: 0, index: 0); e.setVertexBuffer(r.world.xfBuf, offset: 0, index: 1); e.setVertexBuffer(list, offset: 0, index: 2)
       var V = vpJ; e.setVertexBytes(&V, length: 64, index: 3)
       stats.tris = encodeDraws(e, batches, glass: false, frag: true)
+      encodeImpostors(e, batches, shadow: false, pass: ImpPassC(vp: vpJ, camPos: SIMD4(cam.pos, 0), dirL: .zero), back: visPSO)
       e.endEncoding()
     }
     // 유리 / 물 한 겹: 불투명 깊이를 복사해 그 앞 가장 가까운 것
@@ -597,7 +685,7 @@ final class RasterRenderer {
       e.setTexture(r.classMap ?? r.transLUT, index: 11); e.setTexture(r.tintMap ?? r.transLUT, index: 12)
       e.setTexture(vis, index: 13); e.setTexture(gvis, index: 15); e.setTexture(shadowTex, index: 16)
       e.setTexture(probeV, index: 17); e.setTexture(probeA, index: 18); e.setTexture(probeB, index: 19); e.setTexture(probeV2, index: 20); e.setTexture(probeV3, index: 21); e.setTexture(skyIrr, index: 22)
-      e.setTexture(r.depth, index: 23); e.setTexture(prevColor, index: 24); e.setTexture(aoTex, index: 25); e.setTexture(skyRad, index: 26)
+      e.setTexture(r.depth, index: 23); e.setTexture(prevColor, index: 24); e.setTexture(aoTex, index: 25); e.setTexture(skyRad, index: 26); e.setTexture(probeV4, index: 27); e.setTexture(probeV5, index: 28); e.setTexture(impA, index: 29); e.setTexture(impN, index: 30)
       e.dispatchThreads(MTLSize(width: r.renderSize.x, height: r.renderSize.y, depth: 1), threadsPerThreadgroup: MTLSize(width: 8, height: 8, depth: 1))
       e.endEncoding()
     }

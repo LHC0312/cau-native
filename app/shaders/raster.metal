@@ -108,16 +108,21 @@ inline float4 ssrTrace(constant RShade &R, constant Uniforms &U, depth2d<float, 
   if (R.tune2.z < 0.5f) return 0;
   uint2 sz = uint2(D.get_width(), D.get_height());
   float t = 0.25f + 0.25f * dith, tp = 0; float3 hp = 0; bool hit = false;
-  for (int k = 0; k < 24; k++) {
-    float4 c = R.vpJ * float4(p + r * t, 1); if (c.w <= 0.05f) break;
-    float2 uv = float2(c.x / c.w * 0.5f + 0.5f, 0.5f - c.y / c.w * 0.5f); if (any(uv < 0) || any(uv > 1)) break;
-    float sd = D.read(uint2(uv * float2(sz))); float sl = sd > 0 ? R.projP.z / sd : 1e9f;
-    if (sl < c.w - 0.03f && c.w - sl < max(0.6f, c.w * 0.04f)) {   // 광선이 면 뒤 (두께 안)
-      float a = tp, b = t;
-      for (int j = 0; j < 5; j++) { float m = (a + b) * 0.5f; float4 cm = R.vpJ * float4(p + r * m, 1); float2 um = float2(cm.x / cm.w * 0.5f + 0.5f, 0.5f - cm.y / cm.w * 0.5f); float s2 = D.read(uint2(saturate(um) * float2(sz - 1))); if (s2 > 0 && R.projP.z / s2 < cm.w) b = m; else a = m; }
-      hp = p + r * b; hit = true; break;
+  auto behind = [&](float tt, thread float &gap) {   // 광선 점이 깊이 버퍼 면 뒤인가 (gap = 광선 거리 - 면 거리)
+    float4 c = R.vpJ * float4(p + r * tt, 1); if (c.w <= 0.05f) { gap = -1; return false; }
+    float2 uv = float2(c.x / c.w * 0.5f + 0.5f, 0.5f - c.y / c.w * 0.5f); if (any(uv < 0) || any(uv > 1)) { gap = -2; return false; }
+    float sd = D.read(uint2(uv * float2(sz))); float sl = sd > 0 ? R.projP.z / sd : 1e9f; gap = c.w - sl; return gap > 0.03f; };
+  // 12-05: 걸음이 커서 나무를 건너뛰면 '면 뒤 깊음' 으로 버렸음 (물 화소 SSR 맞음 20 %) -> 앞 -> 뒤로 바뀐 걸음마다 이분 찾기로 경계를 찾고 그 자리 두께를 봄
+  for (int k = 0; k < 28; k++) {
+    float gap; bool b = behind(t, gap);
+    if (gap == -1 || gap == -2) break;
+    if (b) {
+      float a = tp, bb = t;
+      for (int j = 0; j < 6; j++) { float m = (a + bb) * 0.5f; float g2; if (behind(m, g2)) bb = m; else a = m; }
+      float g3; behind(bb, g3); float4 cb = R.vpJ * float4(p + r * bb, 1);
+      if (g3 < max(0.35f, cb.w * 0.025f)) { hp = p + r * bb; hit = true; break; }   // 얇은 경계 = 맞음, 아니면 물체 뒤를 지나감 -> 계속
     }
-    tp = t; t = t * 1.28f + 0.1f;
+    tp = t; t = t * 1.25f + 0.08f;
   }
   if (!hit) return 0;
   float4 pc = U.prevViewProj * float4(hp, 1); float2 uv = float2(pc.x / pc.w * 0.5f + 0.5f, 0.5f - pc.y / pc.w * 0.5f);
@@ -240,22 +245,22 @@ inline float sunShadow1(constant RShade &R, depth2d_array<float> SM, float3 p) {
 }
 
 // --- 하늘 가림 프로브 (cau bakeprobes 가 경로 추적 엔진으로 구움): 칸마다 축 6 방향 코사인 가중 열림 (ambient cube) + 가린 면 평균 알베도 / 쓸 수 있음 ---
-struct ProbeS { float c[6]; float oa[6]; float3 alb; float w; };
+struct ProbeS { float c[6]; float oa[6]; float os[6]; float3 alb; float w; float cb[6]; float wb; float nUsed; };
 inline float probeLevelOf(constant RShade &R, float h) {   // 땅 위 높이 -> 층 (소수)
   int nl = int(R.probeDims.z);
   float prev = R.probeLevels[0][0]; if (h <= prev) return 0;
   for (int k = 1; k < nl; k++) { float y = R.probeLevels[k >> 2][k & 3]; if (h <= y) return float(k - 1) + (h - prev) / (y - prev); prev = y; }
   return float(nl - 1);
 }
-inline ProbeS probeSample(constant RShade &R, texture3d<float> PV, texture3d<float> PV2, texture3d<float> PV3, texture3d<float> PA, texture2d<float> PB, float3 p, float3 n) {
-  ProbeS o; for (int a = 0; a < 6; a++) { o.c[a] = a == 3 ? 0.0f : (a == 2 ? 1.0f : 0.5f); o.oa[a] = 0.15f; } o.alb = float3(0.15f); o.w = 0;   // 없음 = 평평한 열린 땅
+inline ProbeS probeSample(constant RShade &R, texture3d<float> PV, texture3d<float> PV2, texture3d<float> PV3, texture3d<float> PV4, texture3d<float> PV5, texture3d<float> PA, texture2d<float> PB, float3 p, float3 n) {
+  ProbeS o; for (int a = 0; a < 6; a++) { o.c[a] = a == 3 ? 0.0f : (a == 2 ? 1.0f : 0.5f); o.oa[a] = 0.15f; o.os[a] = 0; } o.alb = float3(0.15f); o.w = 0;   // 없음 = 평평한 열린 땅
   if (R.probeDims.w == 0u) return o;
   float3 q = p + n * 0.4f;   // 법선 쪽으로 밀어 벽 속 / 뒤 칸을 덜 봄
   float2 g = (q.xz - R.probeOrigin.xy) / R.probeOrigin.z;
   int nx = int(R.probeDims.x), nz = int(R.probeDims.y), nl = int(R.probeDims.z);
   if (g.x < 0 || g.y < 0 || g.x > float(nx - 1) || g.y > float(nz - 1)) return o;
   int2 i0 = int2(floor(g)); float2 f = g - float2(i0);
-  float acc[6] = {0, 0, 0, 0, 0, 0}, oacc[6] = {0, 0, 0, 0, 0, 0}; float3 aacc = 0; float wsum = 0;
+  float acc[6] = {0, 0, 0, 0, 0, 0}, oacc[6] = {0, 0, 0, 0, 0, 0}, sacc[6] = {0, 0, 0, 0, 0, 0}; float3 aacc = 0; float wsum = 0; o.wb = 0; o.nUsed = 0; for (int a = 0; a < 6; a++) o.cb[a] = 0;
   for (int dz = 0; dz < 2; dz++) for (int dx = 0; dx < 2; dx++) {
     int ix = min(i0.x + dx, nx - 1), iz = min(i0.y + dz, nz - 1);
     float base = PB.read(uint2(ix, iz)).r;
@@ -271,15 +276,28 @@ inline ProbeS probeSample(constant RShade &R, texture3d<float> PV, texture3d<flo
       float3 dv = pp - p; float dl2 = length(dv); float side = dl2 > 1e-3f ? dot(dv / dl2, n) : 1.0f;
       w *= a.a * (0.05f + 0.95f * saturate((side + 1) * 0.5f) * saturate((side + 1) * 0.5f));
       float4 v = PV.read(uint3(ix, iz, l)), v2 = PV2.read(uint3(ix, iz, l)), v3 = PV3.read(uint3(ix, iz, l));
+      if (w > o.wb) { o.wb = w; o.cb[0] = v.x; o.cb[1] = v.y; o.cb[2] = v.z; o.cb[3] = v.w; o.cb[4] = v2.x; o.cb[5] = v2.y; }
+      o.nUsed += 1;
       acc[0] += v.x * w; acc[1] += v.y * w; acc[2] += v.z * w; acc[3] += v.w * w; acc[4] += v2.x * w; acc[5] += v2.y * w;
       oacc[0] += v3.x * w; oacc[1] += v3.y * w; oacc[2] += v3.z * w; oacc[3] += v3.w * w; oacc[4] += v2.z * w; oacc[5] += v2.w * w; aacc += a.rgb * w; wsum += w;
+      float4 v4 = PV4.read(uint3(ix, iz, l)); float2 v5 = PV5.read(uint3(ix, iz, l)).rg;
+      sacc[0] += v4.x * w; sacc[1] += v4.y * w; sacc[2] += v4.z * w; sacc[3] += v4.w * w; sacc[4] += v5.x * w; sacc[5] += v5.y * w;
     }
   }
   if (wsum < 1e-4f) return o;
-  for (int a = 0; a < 6; a++) { o.c[a] = acc[a] / wsum; o.oa[a] = oacc[a] / wsum * 0.5f; } o.alb = aacc / wsum; o.w = 1; return o;
+  for (int a = 0; a < 6; a++) { o.c[a] = acc[a] / wsum; o.oa[a] = oacc[a] / wsum * 0.5f; o.os[a] = sacc[a] / wsum * 0.5f; } o.alb = aacc / wsum; o.w = 1; return o;
+}
+// 프로브 기둥 바닥 높이 (땅 높이, 2 m 쌍선형). 격자 밖이면 fallback
+inline float groundH(constant RShade &R, texture2d<float> PB, float2 xz, float fallback) {
+  if (R.probeDims.w == 0u) return fallback;
+  float2 g = (xz - R.probeOrigin.xy) / R.probeOrigin.z; int nx = int(R.probeDims.x), nz = int(R.probeDims.y);
+  if (g.x < 0 || g.y < 0 || g.x > float(nx - 1) || g.y > float(nz - 1)) return fallback;
+  int2 i0 = int2(floor(g)); float2 f = g - float2(i0); int2 i1 = min(i0 + 1, int2(nx - 1, nz - 1));
+  return mix(mix(PB.read(uint2(i0.x, i0.y)).r, PB.read(uint2(i1.x, i0.y)).r, f.x), mix(PB.read(uint2(i0.x, i1.y)).r, PB.read(uint2(i1.x, i1.y)).r, f.x), f.y);
 }
 // 코사인 가중 열림 (0..1): 축 값을 법선 제곱으로 섞음 (Half-Life 2 ambient cube 식)
 inline float occAlb(const thread ProbeS &P, float3 n) { float3 n2 = n * n; return n2.x * (n.x >= 0 ? P.oa[0] : P.oa[1]) + n2.y * (n.y >= 0 ? P.oa[2] : P.oa[3]) + n2.z * (n.z >= 0 ? P.oa[4] : P.oa[5]); }   // 법선 반구 안 가린 면 알베도 (휘도)
+inline float occSide(const thread ProbeS &P, float3 n) { float3 n2 = n * n; return n2.x * (n.x >= 0 ? P.os[0] : P.os[1]) + n2.y * (n.y >= 0 ? P.os[2] : P.os[3]) + n2.z * (n.z >= 0 ? P.os[4] : P.os[5]); }   // 세운 / 아래 보는 가린 면 알베도
 inline float visCos(const thread ProbeS &P, float3 n) { float3 n2 = n * n; return saturate(n2.x * (n.x >= 0 ? P.c[0] : P.c[1]) + n2.y * (n.y >= 0 ? P.c[2] : P.c[3]) + n2.z * (n.z >= 0 ? P.c[4] : P.c[5])); }
 
 // 하늘 방향 빛 (경로 추적 첫 광선과 같음: 하늘 + 구름 + 해 원반)
@@ -318,6 +336,64 @@ inline bool visHit(const thread RScene &S, device const RInst *raws, device cons
   return true;
 }
 
+// --- 12-05 먼 나무 임포스터 (반구 팔면체, Brucks 식): 원형마다 8x8 방향에서 정사영으로 구운 알베도 / 법선 (같은 재질 함수), 칸 64², 지도 512² ---
+constant int IMP_N = 8, IMP_C = 64;
+inline float2 hemiOctEnc(float3 d) { d.y = max(d.y, 0.0f); float3 q = d / max(abs(d.x) + abs(d.y) + abs(d.z), 1e-6f); return float2(q.x + q.z, q.x - q.z) * 0.5f + 0.5f; }
+inline float3 hemiOctDec(float2 uv) { float2 p = uv * 2 - 1; float qx = (p.x + p.y) * 0.5f, qz = (p.x - p.y) * 0.5f; return normalize(float3(qx, 1 - abs(qx) - abs(qz), qz)); }
+inline float3 impCellDir(int i, int j) { return hemiOctDec((float2(i, j) + 0.5f) / float(IMP_N)); }
+inline void impFrame(float3 dv, thread float3 &xv, thread float3 &yv) { float3 up0 = abs(dv.y) > 0.99f ? float3(0, 0, 1) : float3(0, 1, 0); xv = normalize(cross(up0, dv)); yv = cross(dv, xv); }   // lookTo 와 같은 축 (z = dv)
+struct ImpPass { float4x4 vp; float4 camPos; float4 dirL; };   // camPos.w = 1: 정사영 (그림자, 보는 쪽 = dirL)
+struct ImpDraw { float4 cr; uint slot; uint pad0, pad1, pad2; };   // 원형 공간 가운데 + 반지름
+struct ImpOut { float4 pos [[position]]; float2 uv; uint inst [[flat]]; uint cell [[flat]]; uint slot [[flat]]; };
+vertex ImpOut impVS(uint vid [[vertex_id]], uint iid [[instance_id]], device const RInst *R [[buffer(1)]], device const uint *list [[buffer(2)]], constant ImpPass &P [[buffer(3)]], constant ImpDraw &D [[buffer(4)]]) {
+  uint gi = list[iid]; RInst r = R[gi];
+  float3x3 M = float3x3(float3(r.c0), float3(r.c1), float3(r.c2)); float3 T = float3(r.c3);
+  float3 W = M * D.cr.xyz + T; float sc = max(length(float3(r.c0)), max(length(float3(r.c1)), length(float3(r.c2)))); float hs = D.cr.w * sc;
+  float3 toCam = P.camPos.w > 0.5f ? P.dirL.xyz : normalize(P.camPos.xyz - W);
+  float3 rt = abs(toCam.y) > 0.99f ? float3(1, 0, 0) : normalize(cross(float3(0, 1, 0), toCam)); float3 up = cross(toCam, rt);
+  const float2 q[6] = { float2(-1, -1), float2(1, -1), float2(1, 1), float2(-1, -1), float2(1, 1), float2(-1, 1) };
+  float3 Pw = W + (rt * q[vid].x + up * q[vid].y) * hs;
+  float3x3 Mi = transpose(float3x3(cross(M[1], M[2]), cross(M[2], M[0]), cross(M[0], M[1]))) / determinant(M);   // 역행렬
+  float3 dl = normalize(Mi * toCam); float2 e = hemiOctEnc(dl); int2 cij = clamp(int2(e * float(IMP_N)), int2(0), int2(IMP_N - 1));
+  float3 dv = impCellDir(cij.x, cij.y), xv, yv; impFrame(dv, xv, yv);
+  float3 Pl = Mi * (Pw - T) - D.cr.xyz;
+  ImpOut o; o.pos = P.vp * float4(Pw, 1); o.uv = float2(dot(Pl, xv), dot(Pl, yv)) / D.cr.w; o.inst = gi; o.cell = uint(cij.y * IMP_N + cij.x); o.slot = D.slot; return o;
+}
+inline bool impTexel(ImpOut in, thread uint2 &tx) {
+  if (any(abs(in.uv) > 1)) return false;
+  uint ci = in.cell % uint(IMP_N), cj = in.cell / uint(IMP_N);
+  float2 f = float2(in.uv.x * 0.5f + 0.5f, 0.5f - in.uv.y * 0.5f);
+  tx = uint2(ci * IMP_C, cj * IMP_C) + min(uint2(f * float(IMP_C)), uint2(IMP_C - 1)); return true;
+}
+fragment uint2 impFS(ImpOut in [[stage_in]], texture2d_array<float> A [[texture(0)]]) {
+  uint2 tx; if (!impTexel(in, tx) || A.read(tx, in.slot).a < 0.5f) discard_fragment();
+  return uint2(in.inst | (0x3FFFu << 18), (0xFFu << 24) | (in.slot << 18) | (tx.y << 9) | tx.x);
+}
+fragment void impShadowFS(ImpOut in [[stage_in]], texture2d_array<float> A [[texture(0)]]) {
+  uint2 tx; if (!impTexel(in, tx) || A.read(tx, in.slot).a < 0.5f) discard_fragment();
+}
+// 굽기: 정사영 가시성 (impVis) -> 텍셀마다 같은 재질 함수로 알베도 / 법선 (원형 공간)
+kernel void impBake(uint2 gid [[thread_position_in_grid]], constant Uniforms &U [[buffer(0)]],
+                    device const InstData *insts [[buffer(2)]], device const SubMesh *subs [[buffer(3)]], device const Material *mats [[buffer(4)]],
+                    device const uint *indices [[buffer(5)]], device const packed_float3 *pos [[buffer(6)]], device const VAttr *attrs [[buffer(7)]],
+                    device const TexSet *texsets [[buffer(8)]], device const Material *classMats [[buffer(9)]], device const Lamp *lamps [[buffer(11)]],
+                    device const RInst *raws [[buffer(12)]], constant float4 &cr [[buffer(13)]], device const uint *tab [[buffer(15)]], constant uint &slot [[buffer(16)]],
+                    texture2d<uint> classMap [[texture(11)]], texture2d<float> tintMap [[texture(12)]], texture2d<uint, access::read> vis [[texture(13)]],
+                    texture2d_array<float, access::write> outA [[texture(0)]], texture2d_array<float, access::write> outN [[texture(1)]]) {
+  if (gid.x >= uint(IMP_N * IMP_C) || gid.y >= uint(IMP_N * IMP_C)) return;
+  RScene S{insts, subs, mats, indices, pos, attrs, texsets, lamps, classMats, classMap, tintMap, float2(0), 0, 0u};
+  int ci = int(gid.x) / IMP_C, cj = int(gid.y) / IMP_C; float2 f = (float2(gid % uint(IMP_C)) + 0.5f) / float(IMP_C);
+  float3 dv = impCellDir(ci, cj), xv, yv; impFrame(dv, xv, yv);
+  float2 nd = float2(f.x * 2 - 1, 1 - f.y * 2);
+  float3 ro = cr.xyz + dv * (2 * cr.w) + (xv * nd.x + yv * nd.y) * cr.w, rd = -dv;
+  HitRec h;
+  if (!visHit(S, raws, tab, vis.read(gid).xy, ro, rd, h)) { outA.write(float4(0), gid, slot); outN.write(float4(0.5f, 0.5f, 0.5f, 0), gid, slot); return; }
+  Surf s = surfaceCore(S, h, ro, rd, cr.w * 2 / float(IMP_C), float2(-1));
+  float3 n = dot(s.n, rd) > 0 ? -s.n : s.n;
+  outA.write(float4(s.base, 1), gid, slot);
+  outN.write(float4(n * 0.5f + 0.5f, (s.flags & F_LEAF) ? 1.0f : 0.0f), gid, slot);
+}
+
 kernel void rasterShade(uint2 gid [[thread_position_in_grid]],
                         constant Uniforms &U [[buffer(0)]],
                         device const InstData *insts [[buffer(2)]], device const SubMesh *subs [[buffer(3)]], device const Material *mats [[buffer(4)]],
@@ -329,7 +405,8 @@ kernel void rasterShade(uint2 gid [[thread_position_in_grid]],
                         texture2d<uint> classMap [[texture(11)]], texture2d<float> tintMap [[texture(12)]],
                         texture2d<uint, access::read> vis [[texture(13)]], texture2d<uint, access::read> gvis [[texture(15)]],
                         depth2d_array<float> shadowMap [[texture(16)]], texture3d<float> probeV [[texture(17)]], texture3d<float> probeA [[texture(18)]], texture2d<float> probeB [[texture(19)]], texture3d<float> probeV2 [[texture(20)]], texture3d<float> probeV3 [[texture(21)]], texturecube<float> skyIrr [[texture(22)]],
-                        depth2d<float, access::read> depthT [[texture(23)]], texture2d<float> prevC [[texture(24)]], texture2d<float> aoT [[texture(25)]], texturecube<float> skyRad [[texture(26)]]) {
+                        depth2d<float, access::read> depthT [[texture(23)]], texture2d<float> prevC [[texture(24)]], texture2d<float> aoT [[texture(25)]], texturecube<float> skyRad [[texture(26)]], texture3d<float> probeV4 [[texture(27)]], texture3d<float> probeV5 [[texture(28)]],
+                        texture2d_array<float> impA [[texture(29)]], texture2d_array<float> impN [[texture(30)]]) {
   if (gid.x >= U.size.x || gid.y >= U.size.y) return;
   RScene S{insts, subs, mats, indices, pos, attrs, texsets, lamps, classMats, classMap, tintMap, U.night.x > 0 ? float2(U.night.z, U.night.w) : float2(0), int(U.camUp.w), (U.flags >> 8)};
   float2 ndc = ((float2(gid) + 0.5f + U.jitter) / float2(U.size)) * 2 - 1; ndc.y = -ndc.y;
@@ -342,12 +419,31 @@ kernel void rasterShade(uint2 gid [[thread_position_in_grid]],
 
   float3 L = 0; float3 gP = ro + rd * 1e5f; float primT = -1;
   HitRec h;
-  bool hit = visHit(S, raws, tab, vis.read(gid).xy, ro, rd, h);
+  uint2 vv = vis.read(gid).xy;
+  bool imp = (vv.x >> 18) == 0x3FFFu && (vv.y >> 24) == 0xFFu && vv.x != 0xFFFFFFFFu;   // 먼 나무 임포스터 화소
+  bool hit = imp || visHit(S, raws, tab, vv, ro, rd, h);
   if (!hit) {
     L = skyColor(U, transLUT, skyLUT, rd, dith, 24, true);
   } else {
-    uint pf = U.flags >> 8;   // 시험 깃발 (CAU_PERF / rtcap --rcfg): 256 질감 끔, 512 대기 원근 끔, 2048 프로브 끔, 4096 둘레 해 몫 끔, 8192 정반사 하늘 끔
-    Surf s = surfaceCore(S, h, ro, rd, (pf & 256u) ? -1.0f : h.dist * pixAngle, float2(-1));
+    uint pf = U.flags >> 8;
+    Surf s;
+    if (imp) {   // 임포스터: 깊이로 자리, 지도에서 알베도 / 법선 (원형 공간 -> 세계), 잎이면 잎 재질
+      uint inst = vv.x & 0x3FFFFu, slot = (vv.y >> 18) & 63u; uint2 tx = uint2(vv.y & 511u, (vv.y >> 9) & 511u);
+      float d = depthT.read(gid); float3 P = depthWorld(R, (float2(gid) + 0.5f) / float2(U.size), max(d, 1e-7f));
+      float4 al = impA.read(tx, slot), nl = impN.read(tx, slot);
+      if (al.a < 0.5f) { al = 0; for (int k = 0; k < 4; k++) { uint2 q = uint2(clamp(int2(tx) + int2(k & 1 ? 1 : -1, k & 2 ? 1 : -1), int2(0), int2(511))); float4 a2 = impA.read(q, slot); if (a2.a > 0.5f) { al = a2; nl = impN.read(q, slot); break; } } }   // 가장자리 화소 (그리기 땐 덮였는데 이 텍셀은 비었음) -> 이웃
+      RInst ri = raws[inst]; float3 c0 = float3(ri.c0), c1 = float3(ri.c1), c2 = float3(ri.c2);
+      float3 n = normalize(float3x3(cross(c1, c2), cross(c2, c0), cross(c0, c1)) * (nl.xyz * 2 - 1)); if (dot(n, -rd) < 0 && nl.w < 0.5f) n = -n;
+      InstData inD = insts[inst]; bool leaf = nl.w > 0.5f; float3 col = al.rgb;
+      if ((inD.flags & 2u) && leaf && U_season(S) > 0) { float3 tc = unpackCol(inD.tint); col = tc * (luminance(col) / max(luminance(tc), 1e-3f)) * 1.6f; }
+      else if (inD.flags & 1u) col *= unpackCol(inD.tint);
+      if ((inD.flags & 4u) && leaf && U_season(S) == 0) col *= float3(float((inD.flags >> 8) & 255u), float((inD.flags >> 16) & 255u), float((inD.flags >> 24) & 255u)) * (1.0f / 127.5f);
+      s.p = P; s.ng = n; s.n = n; s.base = saturate(col); s.emis = 0; s.rough = leaf ? 0.45f : 0.85f; s.metal = 0; s.opacity = 1; s.flags = leaf ? (F_LEAF | F_DOUBLE) : 0u;
+      s.ior = 1.5f; s.transmission = 0; s.uv = 0; s.kind = 0; s.ftint = 1; s.coatR = 0.035f;
+      h.dist = length(P - ro);
+    } else
+    // 시험 깃발 (CAU_PERF / rtcap --rcfg): 256 질감 끔, 512 대기 원근 끔, 2048 프로브 끔, 4096 둘레 해 몫 끔, 8192 정반사 하늘 끔, 16384 주변 정반사 끔
+    s = surfaceCore(S, h, ro, rd, (pf & 256u) ? -1.0f : h.dist * pixAngle, float2(-1));
     gP = s.p; primT = h.dist;
     uint dbgm = (U.flags >> 4) & 15u;
     if (dbgm == 11u || dbgm == 12u || dbgm == 13u) { s.base = 1; s.metal = 0; s.rough = 1; s.ftint = 0; s.emis = 0; s.flags &= ~(F_LEAF | F_COAT | F_WINDOW); s.kind = 0; }   // 측정: 첫 면 = 흰 확산 (경로 추적 dbg 11 / 12 와 같음)
@@ -361,22 +457,33 @@ kernel void rasterShade(uint2 gid [[thread_position_in_grid]],
       if (dbgm != 12u && dbgm != 13u) L += evalBRDF(s, lb, v, sunD) * sunE * sh;
     }
     // 하늘 / 되비침 (프로브 가림)
-    ProbeS pr; if (pf & 2048u) { for (int a = 0; a < 6; a++) { pr.c[a] = 0.5f; pr.oa[a] = 0.15f; } pr.alb = 0.15f; pr.w = 0; } else pr = probeSample(R, probeV, probeV2, probeV3, probeA, probeB, s.p, s.n);
+    ProbeS pr; if (pf & 2048u) { for (int a = 0; a < 6; a++) { pr.c[a] = 0.5f; pr.oa[a] = 0.15f; } pr.alb = 0.15f; pr.w = 0; } else pr = probeSample(R, probeV, probeV2, probeV3, probeV4, probeV5, probeA, probeB, s.p, s.n);
     if (R.tune.w > 0.5f) { pr.w = 0; }   // 시험: 가림 끔 (열린 땅)
     // 가린 면 (둘레 땅 / 벽 / 잎) 이 해를 받는 몫: 법선 쪽 (조금 아래로 기운) 1.5 / 4 / 8 m 세 점의 그림자 지도 값 (화소마다 흔들어 시간 확대가 평균)
     float fsun = 0;
-    { float3 dirO = normalize(s.n + float3(0, -0.6f, 0) * (1 - abs(s.n.y))); float3 t1, b1; basis(dirO, t1, b1);
+    { // 위를 보는 면: 법선 쪽 공중 점 (위 가린 면 = 잎 / 처마가 해를 받나), 옆 / 아래를 보는 면: 법선 쪽 땅 위 점 (프로브 기둥 바닥 높이 + 5 cm)
+      //  (12-05: 아래로 기운 점이 땅속에 들어가 그늘로 읽혀 차 옆면 되비침이 0.37 배였음)
+      bool upN = s.n.y > 0.7f; float2 hn = length(s.n.xz) > 1e-3f ? normalize(s.n.xz) : float2(1, 0);
+      float3 t1, b1; basis(s.n, t1, b1);
       const float rr[3] = { 1.5f, 4.0f, 8.0f };
-      for (int k = 0; k < ((pf & 4096u) ? 0 : 3); k++) { float a = (dith + float(k) * 0.333f) * 6.2832f; float3 qp = s.p + dirO * rr[k] + (t1 * cos(a) + b1 * sin(a)) * (rr[k] * 0.5f); fsun += sunShadow1(R, shadowMap, qp); }
+      for (int k = 0; k < ((pf & 4096u) ? 0 : 3); k++) {
+        float a = (dith + float(k) * 0.333f) * 6.2832f; float3 qp;
+        if (upN) qp = s.p + s.n * rr[k] + (t1 * cos(a) + b1 * sin(a)) * (rr[k] * 0.5f);
+        else { float2 xz = s.p.xz + hn * rr[k] + float2(cos(a), sin(a)) * (rr[k] * 0.5f); qp = float3(xz.x, groundH(R, probeB, xz, s.p.y - 1.0f) + 0.05f, xz.y); }
+        fsun += sunShadow1(R, shadowMap, qp);
+      }
       fsun = (pf & 4096u) ? 0.5f : fsun / 3.0f; }
     float3 occT = pr.alb / max(luminance(pr.alb), 1e-3f);   // 가린 면 색조 (평균 색 / 휘도)
-    float3 occL = A.sunH.rgb * fsun * R.tune.x * (dbgm == 13u ? 0.0f : 1.0f) + A.skyH.rgb * R.tune.y;   // 가린 면이 받는 조도 (해 받는 몫 x 수평 해 조도 + 하늘 몫)
+    float sk = dbgm == 13u ? 0.0f : 1.0f;
+    float3 occL = A.sunH.rgb * fsun * R.tune.x * sk + A.skyH.rgb * R.tune.y;   // 위를 보는 가린 면이 받는 조도 (해 받는 몫 x 수평 해 조도 + 하늘 몫)
+    // 세운 가린 면: 해 조도 = 수직 해 조도의 방위 평균 (cos 고도 / pi, 해 쪽 / 반대쪽 벽을 고르게 섞은 값) x 해 받는 몫, 하늘은 수평의 절반 (세운 면 열림 어림)
+    float3 occLs = (sunE * sqrt(saturate(1 - sunD.y * sunD.y)) / PI) * fsun * R.tune.x * sk + A.skyH.rgb * R.tune.y * 0.5f;
     float3 occE = occT * occL * 0.15f;   // 반사 쪽 (정반사 가림) 용 평균
     auto indirect = [&](float3 n) {
       float vc = pr.w > 0 ? visCos(pr, n) : (1 + n.y) * 0.5f;
       float ref = max((1 + n.y) * 0.5f, 0.05f);   // 평평한 땅의 열림 (하늘 조도 큐브는 위 반구만 담음)
       constexpr sampler cs(filter::linear);
-      return skyIrr.sample(cs, n).rgb * saturate(vc / ref) + occT * occL * occAlb(pr, n) * (1 - vc);
+      return skyIrr.sample(cs, n).rgb * saturate(vc / ref) + occT * (occL * occAlb(pr, n) + occLs * occSide(pr, n)) * (1 - vc);
     };
     float ao = R.tune2.w > 0.5f ? aoT.read(gid).r : 1.0f;   // GTAO (가까운 가림)
     float3 Ed = indirect(s.n) * ao;
@@ -390,16 +497,18 @@ kernel void rasterShade(uint2 gid [[thread_position_in_grid]],
       float3 Ls = r.y > 0 ? ((s.rough > 0.45f || (pf & 8192u)) ? skyIrr.sample(cs2, r).rgb / PI : skyRad.sample(cs2, rr).rgb) : occE / PI;   // 거친 면: 조도 큐브 (흐린 하늘빛, 싸게)
       float so = pr.w > 0 ? mix(1.0f, saturate(visCos(pr, r) / max((1 + r.y) * 0.5f, 0.05f)), R.tune2.x) : 1.0f;
       if (r.y > 0) Ls = mix(occE / PI, Ls, so);
-      so = saturate(pow(NoV + ao, exp2(-16.0f * s.rough - 1.0f)) - 1 + ao); Ls *= so;   // GTAO 정반사 가림 (Lagarde 2014)
+      float vcn = pr.w > 0 ? saturate(visCos(pr, s.n) / max((1 + s.n.y) * 0.5f, 0.05f)) * ao : ao;   // 12-05: 프로브 법선 쪽 열림 x GTAO 로 정반사 가림 (Lagarde 2014). GTAO 만 쓰면 수관 / 창 정반사가 경로 추적보다 0.24 밝았음
+      so = saturate(pow(NoV + vcn, exp2(-16.0f * s.rough - 1.0f)) - 1 + vcn); Ls *= so;
       if (s.rough < 0.35f) { float4 sr = ssrTrace(R, U, depthT, prevC, s.p + s.ng * 0.02f, r, dith); Ls = mix(Ls, sr.rgb, sr.a * saturate((0.35f - s.rough) / 0.15f)); }   // 매끈한 면: 화면 공간 반사
       float3 spec = envBRDF(lb.f0, s.rough, NoV);
       if (s.flags & F_COAT) spec += F_Schlick(float3(0.04f), NoV);
-      L += spec * Ls;
+      if (!(pf & 16384u)) L += spec * Ls;   // 시험 16384: 주변 정반사 끔
     }
     L += s.emis * U.sunIllum.w;
     { uint dbg = (U.flags >> 4) & 15u;   // 측정용 (CAU_DBG + CAU_LIN): 10 하늘 열림 (위 / 법선), 11 해 그림자, 12 프로브 무게, 13 간접 조도 / 직접
       if (dbg == 10u) L = float3(pr.w > 0 ? visCos(pr, s.n) : -1, pr.w > 0 ? visCos(pr, float3(0, 1, 0)) : -1, fsun) * 16;
       if (dbg == 14u) { float vc = pr.w > 0 ? visCos(pr, s.n) : (1 + s.n.y) * 0.5f; float ref = max((1 + s.n.y) * 0.5f, 0.05f); constexpr sampler cs(filter::linear); L = float3(luminance(skyIrr.sample(cs, s.n).rgb) * saturate(vc / ref), luminance(occL) * occAlb(pr, s.n) * (1 - vc), vc) / float3(max(luminance(sunE), 1e-4f), max(luminance(sunE), 1e-4f), 1) * 16; }
+      if (dbg == 9u) { ProbeS q = pr; for (int a = 0; a < 6; a++) q.c[a] = pr.cb[a]; L = float3(visCos(q, s.n), visCos(pr, s.n), pr.nUsed / 8) * 16; }   // 측정: 가장 무거운 칸 하나 / 섞은 값 / 쓴 칸 수
       if (dbg == 15u) L = float3(fsun, occAlb(pr, s.n) * 2, luminance(A.skyH.rgb) / max(luminance(sunE), 1e-4f)) * 16;
     }
     // 밤 등 (그림자 없음)
@@ -417,14 +526,20 @@ kernel void rasterShade(uint2 gid [[thread_position_in_grid]],
       primT = g.dist;
       float c = saturate(dot(gs.n, v));
       float3 r = reflect(rd, gs.n); float3 rr = r; if (rr.y < 0.01f) rr.y = 0.01f; rr = normalize(rr);
-      ProbeS gp = probeSample(R, probeV, probeV2, probeV3, probeA, probeB, gs.p, gs.n);
+      ProbeS gp = probeSample(R, probeV, probeV2, probeV3, probeV4, probeV5, probeA, probeB, gs.p, gs.n);
       float so = gp.w > 0 ? mix(1.0f, saturate(visCos(gp, r) / max((1 + r.y) * 0.5f, 0.05f)), R.tune2.x) : 1.0f;
       constexpr sampler cs3(filter::linear);
       float3 Lr = r.y > 0 ? mix(occE / PI, skyRad.sample(cs3, rr).rgb, so) : occE / PI;
-      { float4 sr = ssrTrace(R, U, depthT, prevC, gs.p + gs.ng * 0.02f, r, dith); Lr = mix(Lr, sr.rgb, sr.a); }   // 물 / 유리: 화면 공간 반사 (나무 / 건물이 비침)
+      float4 sr = ssrTrace(R, U, depthT, prevC, gs.p + gs.ng * 0.02f, r, dith); Lr = mix(Lr, sr.rgb, sr.a);   // 물 / 유리: 화면 공간 반사 (나무 / 건물이 비침)
+      if (((U.flags >> 4) & 15u) == 10u) { L = float3(sr.a, (gs.flags & F_WATER) ? 1.0f : 0.0f, F_Dielectric(c, 1.0f / 1.333f)) * 16; primT = -1; outColor.write(float4(L, 1), gid); return; }   // 측정: SSR 맞음 / 물 / 프레넬
       if (gs.flags & F_WATER) {
         float Rf = F_Dielectric(c, 1.0f / 1.333f);
-        float dw = max(h.dist - g.dist, 0.0f); float3 st = WSIG_A + WSIG_S, Tr = exp(-st * dw);
+        // 12-05: 굴절 (n 1.333) 로 물속 길이 짧아짐: 시선이 비스듬해도 물속에선 가파름. 깊이 = 물 면 - 바닥 (시선 그대로 맞은 바닥 점), 길 = 깊이 / cos(굴절각)
+        //  (전엔 시선 길이 그대로라 10 m 앞 바닥이 투과 0.06 으로 검었음, 경로 추적은 바닥 돌이 맑게 보임). 바닥에 닿는 빛도 깊이만큼 줄임
+        float depthW = max(gs.p.y - (ro.y + rd.y * h.dist), 0.0f);
+        float sinT = sqrt(saturate(1 - c * c)) / 1.333f, cosT = sqrt(saturate(1 - sinT * sinT));
+        float dw = depthW / max(cosT, 0.2f); float3 st = WSIG_A + WSIG_S, Tr = exp(-st * dw);
+        L *= exp(-st * depthW * 1.15f);   // 바닥에 닿기 전 물속 (해 / 하늘 평균 길 어림 1.15 x 깊이)
         float shw = sunShadow(R, shadowMap, gs.p, float3(0, 1, 0), sunD, dith * 6.2832f) * cloudShadow(U, gs.p, sunD);
         float3 wE = sunE * max(sunD.y, 0.0f) * shw + shIrradiance(A, float3(0, 1, 0));
         float3 Lt = L * Tr + (1 - Tr) * (WSIG_S / st) * wE * (1.0f / (4 * PI));

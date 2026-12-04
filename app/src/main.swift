@@ -98,6 +98,7 @@ if let rr = R.raster {   // 래스터 시험 손잡이
   if let v = arg("rtune") { let f = v.split(separator: ",").map { Float($0)! }; for (i, x) in f.enumerated() where i < 4 { rr.RS.tune[i] = x } }
   if let v = arg("rtune2") { let f = v.split(separator: ",").map { Float($0)! }; for (i, x) in f.enumerated() where i < 4 { rr.RS.tune2[i] = x } }
   if let v = arg("lodk") { rr.lodK = Float(v)! }
+  if let v = arg("impl") { rr.impL = Int(v)! }
 }
 if let g = arg("grain") { R.post.grain = Float(g)! }
 if let b = arg("rtb") { R.realtimeBounces = Float(b)! }   // 실시간 튐 수 (시험용)   // 필름 낟알 세기 (시험용)   // 룩 채도 (시험용)
@@ -165,12 +166,12 @@ if mode == "bakeprobes" {
   for l in 0..<nl { for iz in 0..<nz { for ix in 0..<nx { pts[(l * nz + iz) * nx + ix] = SIMD4(ProbeFile.x0 + Float(ix) * ProbeFile.d, base[iz * nx + ix] + L[l], ProbeFile.z0 + Float(iz) * ProbeFile.d, 0) } } }
   let pso = try device.makeComputePipelineState(function: R.lib.makeFunction(name: "bakeProbes")!)
   let pb = pts.withUnsafeBytes { device.makeBuffer(bytes: $0.baseAddress!, length: $0.count, options: .storageModeShared)! }
-  let vb = device.makeBuffer(length: n * 4, options: .storageModeShared)!, vb2 = device.makeBuffer(length: n * 4, options: .storageModeShared)!, vb3 = device.makeBuffer(length: n * 4, options: .storageModeShared)!, ab = device.makeBuffer(length: n * 4, options: .storageModeShared)!
+  let vb = device.makeBuffer(length: n * 4, options: .storageModeShared)!, vb2 = device.makeBuffer(length: n * 4, options: .storageModeShared)!, vb3 = device.makeBuffer(length: n * 4, options: .storageModeShared)!, vb4 = device.makeBuffer(length: n * 4, options: .storageModeShared)!, vb5 = device.makeBuffer(length: n * 4, options: .storageModeShared)!, ab = device.makeBuffer(length: n * 4, options: .storageModeShared)!
   let chunk = 65536; var i0 = 0
   while i0 < n {
     var cnt = UInt32(min(chunk, n - i0))
     let cb = queue.makeCommandBuffer()!, e = cb.makeComputeCommandEncoder()!
-    e.setComputePipelineState(pso); e.setBytes(&cnt, length: 4, index: 0); e.setBuffer(pb, offset: i0 * 16, index: 1); e.setBuffer(vb, offset: i0 * 4, index: 2); e.setBuffer(ab, offset: i0 * 4, index: 3); e.setBuffer(vb2, offset: i0 * 4, index: 14); e.setBuffer(vb3, offset: i0 * 4, index: 15)
+    e.setComputePipelineState(pso); e.setBytes(&cnt, length: 4, index: 0); e.setBuffer(pb, offset: i0 * 16, index: 1); e.setBuffer(vb, offset: i0 * 4, index: 2); e.setBuffer(ab, offset: i0 * 4, index: 3); e.setBuffer(vb2, offset: i0 * 4, index: 14); e.setBuffer(vb3, offset: i0 * 4, index: 15); e.setBuffer(vb4, offset: i0 * 4, index: 16); e.setBuffer(vb5, offset: i0 * 4, index: 17)
     e.setAccelerationStructure(world.tlas, bufferIndex: 4); world.useBLAS(e)
     e.setBuffer(world.instBuf, offset: 0, index: 5); e.setBuffer(world.subBuf, offset: 0, index: 6); e.setBuffer(world.matBuf, offset: 0, index: 7)
     e.setBuffer(world.idxBuf, offset: 0, index: 8); e.setBuffer(world.posBuf, offset: 0, index: 9); e.setBuffer(world.attrBuf, offset: 0, index: 10)
@@ -182,10 +183,10 @@ if mode == "bakeprobes" {
     i0 += chunk
   }
   var d = Data(count: 64)
-  let stamp = String(format: "CAUP3 %dx%dx%d inst %d vert %d %@", nx, nz, nl, world.instanceCount, world.posBuf.length / 12, ISO8601DateFormatter().string(from: Date()))
+  let stamp = String(format: "CAUP4 %dx%dx%d inst %d vert %d %@", nx, nz, nl, world.instanceCount, world.posBuf.length / 12, ISO8601DateFormatter().string(from: Date()))
   d.replaceSubrange(0..<min(64, stamp.utf8.count), with: Data(stamp.utf8.prefix(64)))
   base.withUnsafeBytes { d.append(contentsOf: $0) }
-  d.append(Data(bytes: vb.contents(), count: n * 4)); d.append(Data(bytes: vb2.contents(), count: n * 4)); d.append(Data(bytes: vb3.contents(), count: n * 4)); d.append(Data(bytes: ab.contents(), count: n * 4))
+  d.append(Data(bytes: vb.contents(), count: n * 4)); d.append(Data(bytes: vb2.contents(), count: n * 4)); d.append(Data(bytes: vb3.contents(), count: n * 4)); d.append(Data(bytes: vb4.contents(), count: n * 4)); var v5 = [UInt8](repeating: 0, count: n * 2); let p5 = vb5.contents().assumingMemoryBound(to: UInt8.self); for i in 0..<n { v5[i * 2] = p5[i * 4]; v5[i * 2 + 1] = p5[i * 4 + 1] }; d.append(contentsOf: v5); d.append(Data(bytes: ab.contents(), count: n * 4))
   let comp = try (d as NSData).compressed(using: .lzfse) as Data
   let out = ProbeFile.path(root); try FileManager.default.createDirectory(at: out.deletingLastPathComponent(), withIntermediateDirectories: true); try comp.write(to: out)
   let A = ab.contents().assumingMemoryBound(to: UInt8.self); var valid = 0; for i in 0..<n where A[i * 4 + 3] > 127 { valid += 1 }
