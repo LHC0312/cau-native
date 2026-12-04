@@ -179,6 +179,7 @@ if mode == "rtcap" {
     R.resetHistory = true
   }
   var gt = [Double]()
+  if !hwRT { R.realtimeBounces = 1 }   // 12-04: 게임과 같게 (M1 / M2 튐 1)
   R.profSplit = arg("prof") == "1"; var pc = [Double](), pt = [Double]()
   if arg("pipe") == "1" {   // 게임처럼 기다리지 않고 이어 그림 (2 장까지 겹침): GPU 가 쉬며 클럭을 낮추는지 확인
     let sem = DispatchSemaphore(value: 2); let lock = NSLock(); var ts = [Double](); let t0 = Date()
