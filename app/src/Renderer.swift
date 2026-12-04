@@ -168,7 +168,7 @@ final class Renderer {
     enc.setComputePipelineState(psoTrace)
     enc.setBytes(&U, length: MemoryLayout<Uniforms>.stride, index: 0)
     enc.setAccelerationStructure(world.tlas, bufferIndex: 1)
-    enc.useHeap(world.heap)
+    world.useBLAS(enc)
     enc.setBuffer(world.instBuf, offset: 0, index: 2); enc.setBuffer(world.subBuf, offset: 0, index: 3); enc.setBuffer(world.matBuf, offset: 0, index: 4)
     enc.setBuffer(world.idxBuf, offset: 0, index: 5); enc.setBuffer(world.posBuf, offset: 0, index: 6); enc.setBuffer(world.attrBuf, offset: 0, index: 7)
     if let tl = texLib, let b = tl.buf { enc.setBuffer(b, offset: 0, index: 8); enc.useResources(tl.textures, usage: .read) } else { enc.setBuffer(world.matBuf, offset: 0, index: 8) }
@@ -273,4 +273,8 @@ let logFile: FileHandle? = {
   let dir = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs"); try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
   let u = dir.appendingPathComponent("CAU-native.log"); FileManager.default.createFile(atPath: u.path, contents: nil); return try? FileHandle(forWritingTo: u)
 }()
+/* 12-04: 지금 프로세스 메모리 발자국 (GB, Activity Monitor "메모리" 와 같은 값, 8 GB Mac 은 이게 넘치면 시스템이 죽임) */
+func footGB() -> Double { var info = task_vm_info_data_t(); var n = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<natural_t>.size)
+  let kr = withUnsafeMutablePointer(to: &info) { $0.withMemoryRebound(to: integer_t.self, capacity: Int(n)) { task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &n) } }
+  return kr == KERN_SUCCESS ? Double(info.phys_footprint) / 1e9 : -1 }
 func log(_ s: String) { let d = (s + "\n").data(using: .utf8)!; FileHandle.standardError.write(d); logFile?.write(d) }

@@ -28,7 +28,8 @@ final class World {
   let device: MTLDevice
   var posBuf: MTLBuffer!, attrBuf: MTLBuffer!, idxBuf: MTLBuffer!
   var subBuf: MTLBuffer!, instBuf: MTLBuffer!, matBuf: MTLBuffer!
-  var heap: MTLHeap!
+  var heap: MTLHeap?   // nil = 압축한 BLAS 를 따로 둠 (8 GB Mac), useBLAS 로 씀
+  func useBLAS(_ e: MTLComputeCommandEncoder) { if let h = heap { e.useHeap(h) } else { e.useResources(blas, usage: .read) } }
   var memInfo = ""   // GPU MB 가 큰 물체 갈래
   var gpuBytes = 0
   var blas: [MTLAccelerationStructure] = []
@@ -47,6 +48,7 @@ final class World {
     if FileManager.default.fileExists(atPath: dir.appendingPathComponent("world.json").path) { try loadWeb(dir: dir, into: B) }
     let tWeb = Date().timeIntervalSince(t0)
     try extra(B, self)
+    log(String(format: "메모리: 세계 짓기 끝 %.2f GB", footGB()))
     try upload(B, queue: queue)
     stats += String(format: ", 웹 읽기 %.1f s, 전체 %.1f s", tWeb, Date().timeIntervalSince(t0))
   }
@@ -193,6 +195,7 @@ final class World {
     let tu0 = Date()
     _ = addTreeProxies(B)
     let tu1 = Date()
+    var mlog = String(format: "메모리: 대용 수관 뒤 %.2f", footGB())
     var subs = [SubMesh](), insts = [InstData](), raws = [RawInstance](), mats = [Material]()
     var geoSubBase = [Int](repeating: -1, count: B.geos.count), usedGeo = [Int](repeating: -1, count: B.geos.count), blasGeo = [Int]()
     func addInst(_ M: simd_float4x4, _ o: ObjRec, _ sb: Int, _ mb: Int, _ i: Int) {
@@ -219,7 +222,13 @@ final class World {
     instanceCount = raws.count
     if ProcessInfo.processInfo.environment["CAU_INSTLIST"] == "1" { var i = 0; for o in B.objs { print("INST \(i) \(o.xforms.count) \(o.name)"); i += o.xforms.count } }   // 측정용: 인스턴스 번호 -> 물체 이름
     func buf<T>(_ a: [T]) -> MTLBuffer { a.withUnsafeBytes { device.makeBuffer(bytes: $0.baseAddress!, length: max($0.count, 16), options: .storageModeShared)! } }
+    mlog += String(format: ", 버퍼 앞 %.2f", footGB())
     posBuf = buf(B.pos); attrBuf = buf(B.attrs); idxBuf = buf(B.idx); subBuf = buf(subs); instBuf = buf(insts); matBuf = buf(mats)
+    // 12-04 M1 8 GB 강제 종료 (SIGKILL, 발자국 8 GB): GPU 버퍼 (공유 메모리) 로 복사한 뒤에도 CPU 배열을 들고 BLAS 를 지어 같은 꼭짓점이 두 벌 -> 개수만 남기고 바로 버림
+    let nPos = B.pos.count, nAttr = B.attrs.count, nIdx = B.idx.count
+    mlog += String(format: ", 버퍼 만든 뒤 %.2f", footGB())
+    B.pos = []; B.attrs = []; B.idx = []
+    mlog += String(format: ", 비운 뒤 %.2f", footGB())
     let tu2 = Date()
     var descs = [MTLPrimitiveAccelerationStructureDescriptor](); var tris = 0
     for gi in blasGeo {
@@ -237,44 +246,52 @@ final class World {
     let sizes = descs.map { device.accelerationStructureSizes(descriptor: $0) }
     var heapSize = 0
     for s in sizes { let sa = device.heapAccelerationStructureSizeAndAlign(size: s.accelerationStructureSize); heapSize = (heapSize + sa.align - 1) / sa.align * sa.align + sa.size }
-    let hd = MTLHeapDescriptor(); hd.size = heapSize + (1 << 20); hd.storageMode = .private
-    heap = device.makeHeap(descriptor: hd)!
-    blas = sizes.map { heap.makeAccelerationStructure(size: $0.accelerationStructureSize)! }
-    var i = 0
-    while i < descs.count {
-      var j = i, scratch = 0, offs = [Int]()
-      while j < descs.count && (scratch < (256 << 20) || j == i) { offs.append(scratch); scratch += (sizes[j].buildScratchBufferSize + 255) / 256 * 256; j += 1 }
-      let sb = device.makeBuffer(length: max(scratch, 256), options: .storageModePrivate)!
-      let cb = queue.makeCommandBuffer()!, enc = cb.makeAccelerationStructureCommandEncoder()!
-      for k in i..<j { enc.build(accelerationStructure: blas[k], descriptor: descs[k], scratchBuffer: sb, scratchBufferOffset: offs[k - i]) }
-      enc.endEncoding(); cb.commit(); cb.waitUntilCompleted()
-      i = j
-    }
-    let tu3 = Date()
-    // 12-03: BLAS 압축 (copyAndCompact): 메모리 3.4 -> 1.9 GB 지만 M4 Pro 게임에서 GPU 가 두 배 느려짐 (68 -> 34 fps, 같은 시점 잼) -> 기본 끔, CAU_COMPACT=1 로 켬
+    // 12-03: BLAS 압축 (copyAndCompact): 메모리 3.4 -> 1.9 GB 지만 M4 Pro 게임에서 GPU 가 두 배 느려짐 (68 -> 34 fps, 같은 시점 잼) -> 큰 기기는 끔, CAU_COMPACT=1 로 켬
     var compactInfo = ""
-    let estBytes = B.pos.count * 4 + B.attrs.count * 24 + B.idx.count * 4 + heapSize
-    let tight = Double(estBytes) > 0.6 * Double(device.recommendedMaxWorkingSetSize)   // 8 GB Mac 등: 느려도 메모리 안에 드는 게 먼저
-    if ProcessInfo.processInfo.environment["CAU_COMPACT"] == "1" || (tight && ProcessInfo.processInfo.environment["CAU_COMPACT"] != "0") {
-      let szBuf = device.makeBuffer(length: max(8, blas.count * 8), options: .storageModeShared)!
-      do { let cb = queue.makeCommandBuffer()!, enc = cb.makeAccelerationStructureCommandEncoder()!
-        for (k, a) in blas.enumerated() { enc.writeCompactedSize(accelerationStructure: a, buffer: szBuf, offset: k * 8, sizeDataType: .ulong) }
-        enc.endEncoding(); cb.commit(); cb.waitUntilCompleted() }
-      let cs = (0..<blas.count).map { Int(szBuf.contents().load(fromByteOffset: $0 * 8, as: UInt64.self)) }
-      var h2 = 0
-      for c in cs { let sa = device.heapAccelerationStructureSizeAndAlign(size: c); h2 = (h2 + sa.align - 1) / sa.align * sa.align + sa.size }
-      if h2 > 0 && h2 < heapSize * 9 / 10 {
-        let hd2 = MTLHeapDescriptor(); hd2.size = h2 + (1 << 20); hd2.storageMode = .private
-        if let heap2 = device.makeHeap(descriptor: hd2) {
-          let nb = cs.map { heap2.makeAccelerationStructure(size: $0)! }
-          let cb = queue.makeCommandBuffer()!, enc = cb.makeAccelerationStructureCommandEncoder()!
-          for k in 0..<blas.count { enc.copyAndCompact(sourceAccelerationStructure: blas[k], destinationAccelerationStructure: nb[k]) }
-          enc.endEncoding(); cb.commit(); cb.waitUntilCompleted()
-          compactInfo = String(format: ", BLAS 압축 %.0f -> %.0f MB", Double(heapSize) / 1e6, Double(h2) / 1e6)
-          blas = nb; heap = heap2; heapSize = h2
-        }
+    let estBytes = nPos * 4 + nAttr * 24 + nIdx * 4 + heapSize
+    let tight = Double(estBytes) > 0.6 * Double(device.recommendedMaxWorkingSetSize) || device.recommendedMaxWorkingSetSize < 8_000_000_000   // 8 GB Mac 등 (M1 8 GB 한도 5.7 GB, 어림 3.4 GB 로 0.6 문턱에 딱 걸쳐 압축이 빠질 수 있었음): 느려도 메모리 안에 드는 게 먼저
+    // 스크래치 256 MB 안팎으로 BLAS 를 묶어 지음
+    func batches(_ f: (Range<Int>, MTLBuffer, [Int]) -> Void) {
+      var i = 0
+      while i < descs.count {
+        var j = i, scratch = 0, offs = [Int]()
+        while j < descs.count && (scratch < (256 << 20) || j == i) { offs.append(scratch); scratch += (sizes[j].buildScratchBufferSize + 255) / 256 * 256; j += 1 }
+        f(i..<j, device.makeBuffer(length: max(scratch, 256), options: .storageModePrivate)!, offs)
+        i = j
       }
     }
+    if ProcessInfo.processInfo.environment["CAU_COMPACT"] == "1" || (tight && ProcessInfo.processInfo.environment["CAU_COMPACT"] != "0") {
+      // 12-04 M1 8 GB 강제 종료: 옛 방식은 압축 안 한 힙 (2.2 GB) 을 다 지은 뒤 압축 힙 (1.1 GB) 을 하나 더 만들어 두 벌이 겹침 (최대 +1.1 GB).
+      // -> 묶음마다 짓고 바로 압축해 따로 둠: 최대 = 지금까지 압축한 것 + 한 묶음 + 스크래치. 힙 없이 useResources 로 씀
+      heap = nil; var out = [MTLAccelerationStructure](); var total = 0
+      batches { r, sb, offs in
+        let tmp = r.map { device.makeAccelerationStructure(size: sizes[$0].accelerationStructureSize)! }
+        let szBuf = device.makeBuffer(length: r.count * 8, options: .storageModeShared)!
+        do { let cb = queue.makeCommandBuffer()!, enc = cb.makeAccelerationStructureCommandEncoder()!
+          for k in r { enc.build(accelerationStructure: tmp[k - r.lowerBound], descriptor: descs[k], scratchBuffer: sb, scratchBufferOffset: offs[k - r.lowerBound]) }
+          for (k, a) in tmp.enumerated() { enc.writeCompactedSize(accelerationStructure: a, buffer: szBuf, offset: k * 8, sizeDataType: .ulong) }
+          enc.endEncoding(); cb.commit(); cb.waitUntilCompleted() }
+        let cs = (0..<tmp.count).map { Int(szBuf.contents().load(fromByteOffset: $0 * 8, as: UInt64.self)) }
+        let nb = cs.map { device.makeAccelerationStructure(size: $0)! }
+        let cb = queue.makeCommandBuffer()!, enc = cb.makeAccelerationStructureCommandEncoder()!
+        for k in 0..<tmp.count { enc.copyAndCompact(sourceAccelerationStructure: tmp[k], destinationAccelerationStructure: nb[k]) }
+        enc.endEncoding(); cb.commit(); cb.waitUntilCompleted()
+        out += nb; total += cs.reduce(0, +)
+      }
+      compactInfo = String(format: ", BLAS 압축 %.0f -> %.0f MB (묶음마다)", Double(heapSize) / 1e6, Double(total) / 1e6)
+      blas = out; heapSize = total
+    } else {
+      let hd = MTLHeapDescriptor(); hd.size = heapSize + (1 << 20); hd.storageMode = .private
+      heap = device.makeHeap(descriptor: hd)!
+      blas = sizes.map { heap!.makeAccelerationStructure(size: $0.accelerationStructureSize)! }
+      batches { r, sb, offs in
+        let cb = queue.makeCommandBuffer()!, enc = cb.makeAccelerationStructureCommandEncoder()!
+        for k in r { enc.build(accelerationStructure: blas[k], descriptor: descs[k], scratchBuffer: sb, scratchBufferOffset: offs[k - r.lowerBound]) }
+        enc.endEncoding(); cb.commit(); cb.waitUntilCompleted()
+      }
+    }
+    let tu3 = Date()
+    mlog += String(format: ", BLAS 뒤 %.2f", footGB())
     let rawBuf = raws.withUnsafeBytes { device.makeBuffer(bytes: $0.baseAddress!, length: max($0.count, 64), options: .storageModeShared)! }
     let td = MTLInstanceAccelerationStructureDescriptor()
     td.instanceDescriptorBuffer = rawBuf; td.instanceCount = raws.count; td.instancedAccelerationStructures = blas; td.instanceDescriptorType = .default
@@ -285,14 +302,15 @@ final class World {
     let cb = queue.makeCommandBuffer()!, enc = cb.makeAccelerationStructureCommandEncoder()!
     enc.build(accelerationStructure: tlas, descriptor: td, scratchBuffer: sb, scratchBufferOffset: 0)
     enc.endEncoding(); cb.commit(); cb.waitUntilCompleted()
-    upTimes = String(format: "올리기: 대용 수관 %.2f, 인스턴스 / 버퍼 %.2f, BLAS %.2f, TLAS %.2f s", tu1.timeIntervalSince(tu0), tu2.timeIntervalSince(tu1), tu3.timeIntervalSince(tu2), Date().timeIntervalSince(tu3))   // 12-04 세계 짓기 시간 나눠 보기
-    let mb = Double(B.pos.count * 4 + B.attrs.count * 24 + B.idx.count * 4 + heapSize + ts.accelerationStructureSize) / 1e6
+    mlog += String(format: ", TLAS 뒤 %.2f GB", footGB())
+    upTimes = mlog + "\n" + String(format: "올리기: 대용 수관 %.2f, 인스턴스 / 버퍼 %.2f, BLAS %.2f, TLAS %.2f s", tu1.timeIntervalSince(tu0), tu2.timeIntervalSince(tu1), tu3.timeIntervalSince(tu2), Date().timeIntervalSince(tu3))   // 12-04 세계 짓기 시간 나눠 보기
+    let mb = Double(nPos * 4 + nAttr * 24 + nIdx * 4 + heapSize + ts.accelerationStructureSize) / 1e6
     gpuBytes = Int(mb * 1e6)
     _ = compactInfo
     // 12-03: 무엇이 GPU 메모리를 먹나 (물체 이름 앞 낱말별: 꼭짓점 36 B + 색인 + BLAS). 형상을 나눠 쓰면 처음 물체에 셈
     do {
       var vEnd = [Int](repeating: 0, count: B.geos.count)
-      for g in 0..<B.geos.count { vEnd[g] = g + 1 < B.geos.count ? B.geos[g + 1].vertexBase : B.attrs.count }
+      for g in 0..<B.geos.count { vEnd[g] = g + 1 < B.geos.count ? B.geos[g + 1].vertexBase : nAttr }
       var byCat = [String: Double](), seen = Set<Int>()
       for o in B.objs where !seen.contains(o.geo) {
         seen.insert(o.geo); let G = B.geos[o.geo]
@@ -304,7 +322,7 @@ final class World {
       memInfo = byCat.sorted { $0.value > $1.value }.prefix(14).map { String(format: "%@ %.0f", $0.key, $0.value / 1e6) }.joined(separator: ", ")
     }
     var instTris = 0; for o in B.objs { let t = B.geos[o.geo].groups.reduce(0) { $0 + $1.count / 3 }; instTris += t * o.xforms.count }
-    stats = String(format: "형상 %d, 물체 %d, 인스턴스 %d, 꼭짓점 %d, 삼각형 %d (펼치면 %ld), 재질 %d, GPU %.0f MB", B.geos.count, B.objs.count, raws.count, B.attrs.count, tris, instTris, mats.count, mb) + proxyInfo + compactInfo
+    stats = String(format: "형상 %d, 물체 %d, 인스턴스 %d, 꼭짓점 %d, 삼각형 %d (펼치면 %ld), 재질 %d, GPU %.0f MB", B.geos.count, B.objs.count, raws.count, nAttr, tris, instTris, mats.count, mb) + proxyInfo + compactInfo
   }
 
   // 웹 재질 값 → 경로 추적 재질. 웹의 꼭짓점 값 (mcol, mrm) 이 있으면 그것이 이김.

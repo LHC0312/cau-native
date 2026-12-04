@@ -240,7 +240,7 @@ final class GameView: NSView {
     var n: UInt32 = 5
     let e = cb.makeComputeCommandEncoder()!
     e.setComputePipelineState(r.psoProbe); e.setBuffer(probeIn, offset: 0, index: 0); e.setBuffer(probeDir, offset: 0, index: 1); e.setBuffer(probeOut, offset: 0, index: 2)
-    e.setAccelerationStructure(r.world.tlas, bufferIndex: 3); e.useHeap(r.world.heap); e.setBytes(&n, length: 4, index: 4)
+    e.setAccelerationStructure(r.world.tlas, bufferIndex: 3); r.world.useBLAS(e); e.setBytes(&n, length: 4, index: 4)
     e.dispatchThreads(MTLSize(width: 5, height: 1, depth: 1), threadsPerThreadgroup: MTLSize(width: 32, height: 1, depth: 1)); e.endEncoding()
   }
 

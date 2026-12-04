@@ -10,6 +10,14 @@ import ImageIO
 import UniformTypeIdentifiers
 import simd
 
+// 12-04 M1 8 GB 흰 화면 / 강제 종료 (SIGKILL): macOS 큰 할당 캐시가 배열이 자랄 때 버린 옛 공간을 프로세스 메모리에 그대로 둠
+//  (1.2 GB 배열이 발자국 3.3 GB, 비워도 안 줄어듦). malloc 은 시작할 때만 환경 변수를 읽으므로 MallocLargeCache=0 을 달고 자기를 다시 실행.
+//  M4 Pro 잼: 세계 짓기 끝 3.4 -> 2.4 GB, 최대 7.5 -> 5.3 GB. CAU_KEEPMALLOC=1 = 옛
+//  앱 (CAU.app) 은 Info.plist LSEnvironment 로 받음: 서명된 번들 안에서 자기 execv 는 M1 (macOS 27) 에서 바로 SIGKILL 이었음 -> 번들 밖 (bin/cau) 만 다시 실행
+if getenv("MallocLargeCache") == nil && getenv("CAU_KEEPMALLOC") == nil && Bundle.main.bundleURL.pathExtension != "app", let exe = Bundle.main.executablePath {
+  setenv("MallocLargeCache", "0", 1)
+  execv(exe, CommandLine.unsafeArgv)   // 돌아오면 실패 -> 그냥 이어감
+}
 checkLayouts()
 let args = CommandLine.arguments
 func arg(_ k: String) -> String? { if let i = args.firstIndex(of: "--" + k), i + 1 < args.count { return args[i + 1] }; return nil }

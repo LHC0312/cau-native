@@ -56,6 +56,7 @@ cat > $APP/Contents/Info.plist <<EOF
   <key>LSMinimumSystemVersion</key><string>26.0</string>
   <key>LSApplicationCategoryType</key><string>public.app-category.games</string>
   <key>NSHighResolutionCapable</key><true/>
+  <key>LSEnvironment</key><dict><key>MallocLargeCache</key><string>0</string></dict>
   <key>LSArchitecturePriority</key><array><string>arm64</string></array>
 </dict></plist>
 EOF
