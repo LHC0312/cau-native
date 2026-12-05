@@ -32,7 +32,8 @@ struct SkySettings {
 }
 
 final class Renderer {
-  static let sharp: Float = { let st = Float(ProcessInfo.processInfo.environment["CAU_SHARP"] ?? "0.3") ?? 0.3; return st < 0 ? 0 : exp2(-st) }()   // 선명화 (stops, FSR 식; 음수 = 끔)
+  static let mipK: Float = Float(ProcessInfo.processInfo.environment["CAU_MIPBIAS"] ?? "0.5") ?? 0.5   // mip 치우침 = mipK x log2(렌더 / 출력). 0 = 렌더 해상도 기준 (옛), 1 = 출력 기준
+  static let sharp: Float = { let st = Float(ProcessInfo.processInfo.environment["CAU_SHARP"] ?? "-1") ?? -1; return st < 0 ? 0 : exp2(-st) }()   // 선명화 (stops, FSR 식; 음수 = 끔). 12-05 밤: 기본 끔 — 0.3 이면 잎 / 질감 앨리어싱을 키워 알갱이 2 배, 깜빡임 +30~45 % (사용자 "자글자글")
   static let perf: UInt32 = UInt32(ProcessInfo.processInfo.environment["CAU_PERF"] ?? "0") ?? 0   // 성능 시험 깃발 (1 = 캐시 모드 둘째 표면 질감 생략, 2 = 캐시 갱신 생략)
   static let linOut = ProcessInfo.processInfo.environment["CAU_LIN"] == "1"
   static let dbg: UInt32 = UInt32(ProcessInfo.processInfo.environment["CAU_DBG"] ?? "0") ?? 0
@@ -197,7 +198,7 @@ final class Renderer {
     let j = SIMD2(halton(Int(frame % 32) + 1, 2), halton(Int(frame % 32) + 1, 3)) - 0.5
     U.jitter = j
     U.size = SIMD2(UInt32(renderSize.x), UInt32(renderSize.y))
-    U.extra.x = (ProcessInfo.processInfo.environment["CAU_MIPBIAS"] == "0") ? 1 : min(1, Float(renderSize.y) / Float(max(outSize.y, 1)))   // 12-05 밤: 질감은 출력 해상도 기준 (시간 확대가 화소 사이 무늬를 모음). 렌더 기준이면 0.5 배율에서 질감이 한 단계 흐렸음
+    U.extra.x = pow(min(1, Float(renderSize.y) / Float(max(outSize.y, 1))), Renderer.mipK)   // 12-05 밤: 질감은 출력 해상도 기준 (시간 확대가 화소 사이 무늬를 모음). 렌더 기준이면 0.5 배율에서 질감이 한 단계 흐렸음
     U.frame = frame; U.accumIndex = accumN
     let cacheOn = useCache && !accumulate
     U.flags = (accumulate ? 1 : 0) | ((!accumulate && denoiser != nil) ? 2 : 0) | (cacheOn ? 4 : 0) | (cacheHalf ? (1 << 30) : 0) | (Renderer.dbg << 4) | (Renderer.perf << 8)   // CAU_DBG: 1 유리 / 창 가림판, 2 창 반사만, 3 창 실내만 (측정용)
