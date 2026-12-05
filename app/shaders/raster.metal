@@ -66,9 +66,11 @@ struct RShade {
 inline float3 depthWorld(constant RShade &R, float2 uv, float d) { float4 w = R.invVpJ * float4(uv.x * 2 - 1, 1 - uv.y * 2, d, 1); return w.xyz / w.w; }
 
 // --- GTAO (Jimenez 2016, XeGTAO 식): 화면 공간 가까운 가림 (반지름 R m). 프레임마다 조각 방향 2 개를 돌려 시간 확대가 평균 ---
-kernel void gtao(constant Uniforms &U [[buffer(0)]], constant RShade &R [[buffer(13)]], depth2d<float, access::read> D [[texture(0)]], texture2d<float, access::write> out [[texture(1)]], uint2 gid [[thread_position_in_grid]]) {
-  uint2 sz = uint2(D.get_width(), D.get_height()); if (gid.x >= sz.x || gid.y >= sz.y) return;
-  float d0 = D.read(gid); if (d0 <= 0) { out.write(float4(1), gid); return; }
+kernel void gtao(constant Uniforms &U [[buffer(0)]], constant RShade &R [[buffer(13)]], depth2d<float, access::read> D [[texture(0)]], texture2d<float, access::write> out [[texture(1)]], uint2 oid [[thread_position_in_grid]]) {
+  // 12-05 밤: 출력이 반 해상도면 출력 칸 q 는 깊이 화소 2q 에서 잼 (셰이딩이 깊이 맞춰 키움). 반 해상도로 M1 1.9 ms 를 약 1/4 로
+  uint2 sz = uint2(D.get_width(), D.get_height()); if (oid.x >= out.get_width() || oid.y >= out.get_height()) return;
+  uint sc = sz.x > out.get_width() ? 2u : 1u; uint2 gid = min(oid * sc, sz - 1);
+  float d0 = D.read(gid); if (d0 <= 0) { out.write(float4(1), oid); return; }
   float2 px = 1.0f / float2(sz); float2 uv0 = (float2(gid) + 0.5f) * px;
   float3 P = (R.view * float4(depthWorld(R, uv0, d0), 1)).xyz;
   // 깊이로 법선 (가까운 쪽 이웃)
@@ -77,7 +79,7 @@ kernel void gtao(constant Uniforms &U [[buffer(0)]], constant RShade &R [[buffer
   float3 dx = abs(dxp.z) < abs(dxn.z) ? dxp : dxn, dy = abs(dyp.z) < abs(dyn.z) ? dyp : dyn;
   float3 N = normalize(cross(dy, dx)); float3 V = normalize(-P); if (dot(N, V) < 0) N = -N;
   float rad = R.projP.w; float radPx = rad * R.projP.y * 0.5f * float(sz.y) / max(-P.z, 1e-3f);
-  if (radPx < 1.5f) { out.write(float4(1), gid); return; }
+  if (radPx < 1.5f) { out.write(float4(1), oid); return; }
   radPx = min(radPx, 96.0f);
   uint h = pcg(gid.x * 7349u + gid.y * 1973u + U.frame * 2654435761u); float nz = float(h & 1023u) / 1023.0f, nz2 = float((h >> 10) & 1023u) / 1023.0f;
   const int NS = 2, ST = 6; float vis = 0;
@@ -101,7 +103,7 @@ kernel void gtao(constant Uniforms &U [[buffer(0)]], constant RShade &R [[buffer
     float h1 = n + min(acos(hc[0]) - n, PI / 2), h0 = n + max(-acos(hc[1]) - n, -PI / 2);
     vis += pl * 0.25f * ((cosN + 2 * h0 * sin(n) - cos(2 * h0 - n)) + (cosN + 2 * h1 * sin(n) - cos(2 * h1 - n)));
   }
-  out.write(float4(saturate(vis / float(NS))), gid);
+  out.write(float4(saturate(vis / float(NS))), oid);
 }
 
 // --- 화면 공간 반사 (SSR): 세계 공간으로 광선을 늘려 가며 깊이 버퍼와 비교, 맞으면 앞 프레임 색 (움직임 되돌려) ---
@@ -109,8 +111,9 @@ inline float4 ssrTrace(constant RShade &R, constant Uniforms &U, depth2d<float, 
   if (R.tune2.z < 0.5f) return 0;
   uint2 sz = uint2(D.get_width(), D.get_height());
   float t = 0.25f + 0.25f * dith, tp = 0; float3 hp = 0; bool hit = false;
+  const float4 c0 = R.vpJ * float4(p, 1), cr = R.vpJ * float4(r, 0);   // 12-05 밤: 곧은 광선 위 점은 클립 좌표에서도 곧음 -> 걸음마다 행렬 곱 대신 곱셈-덧셈 하나 (결과 같음)
   auto behind = [&](float tt, thread float &gap) {   // 광선 점이 깊이 버퍼 면 뒤인가 (gap = 광선 거리 - 면 거리)
-    float4 c = R.vpJ * float4(p + r * tt, 1); if (c.w <= 0.05f) { gap = -1; return false; }
+    float4 c = c0 + cr * tt; if (c.w <= 0.05f) { gap = -1; return false; }
     float2 uv = float2(c.x / c.w * 0.5f + 0.5f, 0.5f - c.y / c.w * 0.5f); if (any(uv < 0) || any(uv > 1)) { gap = -2; return false; }
     float sd = D.read(uint2(uv * float2(sz))); float sl = sd > 0 ? R.projP.z / sd : 1e9f; gap = c.w - sl; return gap > 0.03f; };
   // 12-05: 걸음이 커서 나무를 건너뛰면 '면 뒤 깊음' 으로 버렸음 (물 화소 SSR 맞음 20 %) -> 앞 -> 뒤로 바뀐 걸음마다 이분 찾기로 경계를 찾고 그 자리 두께를 봄
@@ -120,7 +123,7 @@ inline float4 ssrTrace(constant RShade &R, constant Uniforms &U, depth2d<float, 
     if (b) {
       float a = tp, bb = t;
       for (int j = 0; j < 6; j++) { float m = (a + bb) * 0.5f; float g2; if (behind(m, g2)) bb = m; else a = m; }
-      float g3; behind(bb, g3); float4 cb = R.vpJ * float4(p + r * bb, 1);
+      float g3; behind(bb, g3); float4 cb = c0 + cr * bb;
       if (g3 < max(0.35f, cb.w * 0.025f)) { hp = p + r * bb; hit = true; break; }   // 얇은 경계 = 맞음, 아니면 물체 뒤를 지나감 -> 계속
     }
     tp = t; t = t * 1.25f + 0.08f;
@@ -190,6 +193,18 @@ kernel void skyAmbM(device SkyAmb &out [[buffer(1)]], texturecube<float> skyRad 
     acc += skyRad.sample(cs, d).rgb * (bb * bb * ca);
   }
   out.M[t] = float4(acc * (2 * PI / 1024.0f), 0);
+}
+// 12-05 밤: 대기 원근 froxel LUT. (x, y) = 화면 방향 32 x 32, z = 거리 32 칸 (d = (k+1)/32)^2 x 32 km). 칸마다 integrateScatter 8 걸음 (화소마다 하던 것과 같은 식)
+constant float AP_DMAX = 32.0f; constant float AP_N = 32.0f;
+kernel void apLUT(constant Uniforms &U [[buffer(0)]], texture2d<float> transLUT [[texture(0)]], texture2d<float> msLUT [[texture(1)]],
+                  texture3d<float, access::write> outI [[texture(2)]], texture3d<float, access::write> outT [[texture(3)]], uint3 g [[thread_position_in_grid]]) {
+  if (g.x >= 32 || g.y >= 32 || g.z >= 32) return;
+  float2 ndc = ((float2(g.xy) + 0.5f) / 32.0f) * 2 - 1; ndc.y = -ndc.y;
+  float3 rd = normalize(U.camFwd.xyz + U.camRight.xyz * (ndc.x * U.camPos.w * U.camRight.w) + U.camUp.xyz * (ndc.y * U.camPos.w));
+  AtmoParams AP = atmoParams(U.atmo.w); float3 o = float3(0, AP.Rg + U.atmo.z, 0), tr;
+  float w = (float(g.z) + 1) / AP_N;
+  float3 ins = integrateScatter(AP, transLUT, msLUT, o, rd, w * w * AP_DMAX, U.sunDir.xyz, 8, tr) * U.sunIllum.rgb;
+  outI.write(float4(ins, 1), g); outT.write(float4(tr, 1), g);
 }
 // 하늘빛 SH 투영: 한 스레드 묶음 128, 방향 2048 (피보나치 구). 아래 반구 = 0 (땅 / 가린 면은 따로)
 kernel void skySH(constant Uniforms &U [[buffer(0)]], device SkyAmb &out [[buffer(1)]], texture2d<float> transLUT [[texture(0)]], texture2d<float> skyLUT [[texture(2)]],
@@ -270,7 +285,7 @@ inline float probeLevelOf(constant RShade &R, float h) {   // 땅 위 높이 -> 
   for (int k = 1; k < nl; k++) { float y = R.probeLevels[k >> 2][k & 3]; if (h <= y) return float(k - 1) + (h - prev) / (y - prev); prev = y; }
   return float(nl - 1);
 }
-inline ProbeS probeSample(constant RShade &R, texture3d<float> PV, texture3d<float> PV2, texture3d<float> PV3, texture3d<float> PV4, texture3d<float> PV5, texture3d<float> PA, texture2d<float> PB, float3 p, float3 n) {
+inline ProbeS probeSample(constant RShade &R, texture3d<uint> K1, texture3d<uint> K2, texture2d<float> PB, float3 p, float3 n) {
   ProbeS o; for (int a = 0; a < 6; a++) { o.c[a] = a == 3 ? 0.0f : (a == 2 ? 1.0f : 0.5f); o.oa[a] = 0.15f; o.os[a] = 0; } o.alb = float3(0.15f); o.w = 0; o.tr = 0;   // 없음 = 평평한 열린 땅
   if (R.probeDims.w == 0u) return o;
   float3 q = p + n * 0.4f;   // 법선 쪽으로 밀어 벽 속 / 뒤 칸을 덜 봄
@@ -288,17 +303,18 @@ inline ProbeS probeSample(constant RShade &R, texture3d<float> PV, texture3d<flo
     for (int dl = 0; dl < 2; dl++) {
       int l = min(l0 + dl, nl - 1); float w = wxz * (dl ? fl : 1 - fl);
       if (w <= 1e-4f) continue;
-      float4 a = PA.read(uint3(ix, iz, l));
+      uint4 k1 = K1.read(uint3(ix, iz, l)); uint2 k2 = K2.read(uint3(ix, iz, l)).xy;   // 12-05 밤: 칸 하나 = 두 번 읽기 (전엔 rgba8 여섯 장)
+      float4 a = unpack_unorm4x8_to_float(k2.y);
       float lh = R.probeLevels[l >> 2][l & 3];   // 칸 자리 쪽이 면 뒤면 줄임 (DDGI 식 법선 가중, 부드럽게)
       float3 pp = float3(R.probeOrigin.x + float(ix) * R.probeOrigin.z, base + lh, R.probeOrigin.y + float(iz) * R.probeOrigin.z);
       float3 dv = pp - p; float dl2 = length(dv); float side = dl2 > 1e-3f ? dot(dv / dl2, n) : 1.0f;
       w *= a.a * (0.05f + 0.95f * saturate((side + 1) * 0.5f) * saturate((side + 1) * 0.5f));
-      float4 v = PV.read(uint3(ix, iz, l)), v2 = PV2.read(uint3(ix, iz, l)), v3 = PV3.read(uint3(ix, iz, l));
+      float4 v = unpack_unorm4x8_to_float(k1.x), v2 = unpack_unorm4x8_to_float(k1.y), v3 = unpack_unorm4x8_to_float(k1.z);
       if (w > o.wb) { o.wb = w; o.cb[0] = v.x; o.cb[1] = v.y; o.cb[2] = v.z; o.cb[3] = v.w; o.cb[4] = v2.x; o.cb[5] = v2.y; }
       o.nUsed += 1;
       acc[0] += v.x * w; acc[1] += v.y * w; acc[2] += v.z * w; acc[3] += v.w * w; acc[4] += v2.x * w; acc[5] += v2.y * w;
       oacc[0] += v3.x * w; oacc[1] += v3.y * w; oacc[2] += v3.z * w; oacc[3] += v3.w * w; oacc[4] += v2.z * w; oacc[5] += v2.w * w; aacc += a.rgb * w; wsum += w;
-      float4 v4 = PV4.read(uint3(ix, iz, l)); float4 v5 = PV5.read(uint3(ix, iz, l));
+      float4 v4 = unpack_unorm4x8_to_float(k1.w); float4 v5 = unpack_unorm4x8_to_float(k2.x);
       sacc[0] += v4.x * w; sacc[1] += v4.y * w; sacc[2] += v4.z * w; sacc[3] += v4.w * w; sacc[4] += v5.x * w; sacc[5] += v5.y * w; tacc += v5.zw * w;
     }
   }
@@ -310,8 +326,8 @@ inline float groundH(constant RShade &R, texture2d<float> PB, float2 xz, float f
   if (R.probeDims.w == 0u) return fallback;
   float2 g = (xz - R.probeOrigin.xy) / R.probeOrigin.z; int nx = int(R.probeDims.x), nz = int(R.probeDims.y);
   if (g.x < 0 || g.y < 0 || g.x > float(nx - 1) || g.y > float(nz - 1)) return fallback;
-  int2 i0 = int2(floor(g)); float2 f = g - float2(i0); int2 i1 = min(i0 + 1, int2(nx - 1, nz - 1));
-  return mix(mix(PB.read(uint2(i0.x, i0.y)).r, PB.read(uint2(i1.x, i0.y)).r, f.x), mix(PB.read(uint2(i0.x, i1.y)).r, PB.read(uint2(i1.x, i1.y)).r, f.x), f.y);
+  constexpr sampler ls(filter::linear, address::clamp_to_edge, coord::normalized);   // 12-05 밤: 하드웨어 쌍선형 한 번 (전엔 네 번 읽어 섞음, 값 같음)
+  return PB.sample(ls, (g + 0.5f) / float2(nx, nz)).r;
 }
 // 코사인 가중 열림 (0..1): 축 값을 법선 제곱으로 섞음 (Half-Life 2 ambient cube 식)
 inline float occAlb(const thread ProbeS &P, float3 n) { float3 n2 = n * n; return n2.x * (n.x >= 0 ? P.oa[0] : P.oa[1]) + n2.y * (n.y >= 0 ? P.oa[2] : P.oa[3]) + n2.z * (n.z >= 0 ? P.oa[4] : P.oa[5]); }   // 법선 반구 안 가린 면 알베도 (휘도)
@@ -412,6 +428,8 @@ kernel void impBake(uint2 gid [[thread_position_in_grid]], constant Uniforms &U 
   outN.write(float4(n * 0.5f + 0.5f, (s.flags & F_LEAF) ? 1.0f : 0.0f), gid, slot);
 }
 
+constant bool kGlassLayer [[function_constant(0)]];   // 12-05 밤: 시험 / 나눔용 (유리 / 물 층 코드를 빼고 컴파일)
+constant bool kDebugOut [[function_constant(1)]];   // 측정 출력 (CAU_DBG) 코드
 kernel void rasterShade(uint2 gid [[thread_position_in_grid]],
                         constant Uniforms &U [[buffer(0)]],
                         device const InstData *insts [[buffer(2)]], device const SubMesh *subs [[buffer(3)]], device const Material *mats [[buffer(4)]],
@@ -424,7 +442,7 @@ kernel void rasterShade(uint2 gid [[thread_position_in_grid]],
                         texture2d<uint, access::read> vis [[texture(13)]], texture2d<uint, access::read> gvis [[texture(15)]],
                         depth2d_array<float> shadowMap [[texture(16)]], texture3d<float> probeV [[texture(17)]], texture3d<float> probeA [[texture(18)]], texture2d<float> probeB [[texture(19)]], texture3d<float> probeV2 [[texture(20)]], texture3d<float> probeV3 [[texture(21)]], texturecube<float> skyIrr [[texture(22)]],
                         depth2d<float, access::read> depthT [[texture(23)]], texture2d<float> prevC [[texture(24)]], texture2d<float> aoT [[texture(25)]], texturecube<float> skyRad [[texture(26)]], texture3d<float> probeV4 [[texture(27)]], texture3d<float> probeV5 [[texture(28)]],
-                        texture2d_array<float> impA [[texture(29)]], texture2d_array<float> impN [[texture(30)]]) {
+                        texture2d_array<float> impA [[texture(29)]], texture2d_array<float> impN [[texture(30)]], texture3d<float> apIns [[texture(4)]], texture3d<float> apTr [[texture(6)]], texture3d<uint> probeK1 [[texture(7)]], texture3d<uint> probeK2 [[texture(8)]], texture2d<float, access::write> outAux [[texture(9)]]) {
   if (gid.x >= U.size.x || gid.y >= U.size.y) return;
   RScene S{insts, subs, mats, indices, pos, attrs, texsets, lamps, classMats, classMap, tintMap, U.night.x > 0 ? float2(U.night.z, U.night.w) : float2(0), int(U.camUp.w), (U.flags >> 8)};
   float2 ndc = ((float2(gid) + 0.5f + U.jitter) / float2(U.size)) * 2 - 1; ndc.y = -ndc.y;
@@ -442,22 +460,24 @@ kernel void rasterShade(uint2 gid [[thread_position_in_grid]],
   bool hit = imp || visHit(S, raws, tab, vv, ro, rd, h);
   // 12-05 밤: 물 굴절. 시선을 물 면에서 꺾어 (n 1.333) 바닥과 만나는 점을 화면에 사영해 그 화소의 가시성 버퍼로 다시 맞힘 -> 그 면을 셰이딩.
   //  곧은 시선은 비스듬히 볼 때 바닥을 깊이의 6 배 멀리서 만나 (꺾이면 1.1 배) 판석이 작고 흐리게 보였음 (경로 추적은 가까운 바닥이 또렷). 시험 8388608 = 끔
-  float3 ro0 = ro, rd0 = rd; bool refrOK = false; float coneD = 0; HitRec gw; Surf gsw;
-  if (hit && !imp && !((U.flags >> 8) & 8388608u) && visHit(S, raws, tab, gvis.read(gid).xy, ro, rd, gw) && gw.dist < h.dist) {
-    gsw = surfaceCore(S, gw, ro, rd, gw.dist * pixAngle, float2(-1));
-    if (gsw.flags & F_WATER) {
-      float3 nw = dot(gsw.n, rd) < 0 ? gsw.n : -gsw.n; float3 tr = refract(rd, nw, 1.0f / 1.333f);
+  float3 ro0 = ro, rd0 = rd; bool refrOK = false; float coneD = 0; HitRec gw; bool glassF = false;
+  //  12-05 밤: 유리 / 물 층은 따로 (rasterGlass). 여기선 앞에 유리 / 물이 있는지 + 물이면 굴절 바닥만 (재질 깃발만 읽고 물 면은 수평 법선: 연못 잔물결 진폭 7.5e-6)
+  if (kGlassLayer && hit && !imp && visHit(S, raws, tab, gvis.read(gid).xy, ro, rd, gw) && gw.dist < h.dist + 1e-3f) {
+    glassF = true;
+    uint mf = S.mats[S.insts[gw.inst].matBase + S.subs[gw.sub].matSlot].flags;
+    if ((mf & F_WATER) && !((U.flags >> 8) & 8388608u)) {
+      float3 wp = ro + rd * gw.dist; float3 tr = refract(rd, float3(0, 1, 0), 1.0f / 1.333f);
       float yf = ro.y + rd.y * h.dist;   // 곧은 시선이 맞은 바닥 높이 (바닥을 그 높이의 수평면으로 어림)
-      if (tr.y < -0.02f && gsw.p.y > yf) {
-        float3 pfl = gsw.p + tr * ((gsw.p.y - yf) / -tr.y);
+      if (tr.y < -0.02f && wp.y > yf) {
+        float3 pfl = wp + tr * ((wp.y - yf) / -tr.y);
         float4 cq = R.vpJ * float4(pfl, 1);
         if (cq.w > 0.05f) {
           float2 uq = float2(cq.x / cq.w * 0.5f + 0.5f, 0.5f - cq.y / cq.w * 0.5f);
           if (all(uq > 0) && all(uq < 1)) {
             uint2 v2 = vis.read(uint2(uq * float2(U.size))).xy; HitRec h2;
             bool imp2 = (v2.x >> 18) == 0x3FFFu && (v2.y >> 24) == 0xFFu && v2.x != 0xFFFFFFFFu;
-            float tExp = length(pfl - gsw.p);
-            if (!imp2 && visHit(S, raws, tab, v2, gsw.p, tr, h2) && h2.dist > 0 && abs(h2.dist - tExp) < max(0.25f, 0.5f * tExp) && (gsw.p.y - (gsw.p.y + tr.y * h2.dist)) > 0.005f) {   /* 사영한 화소가 앞 물체 (데크 등) 면 버림: 맞은 점이 물 밑, 바닥 어림 점 가까이 */ coneD = gw.dist; h = h2; ro = gsw.p; rd = tr; refrOK = true; }
+            float tExp = length(pfl - wp);
+            if (!imp2 && visHit(S, raws, tab, v2, wp, tr, h2) && h2.dist > 0 && abs(h2.dist - tExp) < max(0.25f, 0.5f * tExp) && (-tr.y * h2.dist) > 0.005f) { coneD = gw.dist; h = h2; ro = wp; rd = tr; refrOK = true; }
           }
         }
       }
@@ -484,7 +504,7 @@ kernel void rasterShade(uint2 gid [[thread_position_in_grid]],
       h.dist = length(P - ro);
     } else
     // 시험 깃발 (CAU_PERF / rtcap --rcfg): 256 질감 끔, 512 대기 원근 끔, 2048 프로브 끔, 4096 둘레 해 몫 끔, 8192 정반사 하늘 끔, 16384 주변 정반사 끔
-    //  12-05 밤: 32768 첫 면 정반사 끔 (경로 추적 dbg 10 과 짝), 65536 잎 투과 끔, 131072 해 투과 끔 (65536 / 131072 는 경로 추적도 같은 뜻), 262144 하늘 투과 끔, 1048576 방향 없는 하늘 가림 (옛 식), 2097152 가린 잎 투과 빛 끔. 측정 CAU_DBG 6 잎 / 해 받음, 7 / 8 주변 정반사 성분
+    //  12-05 밤: 32768 첫 면 정반사 끔 (경로 추적 dbg 10 과 짝), 65536 잎 투과 끔, 131072 해 투과 끔 (65536 / 131072 는 경로 추적도 같은 뜻), 262144 하늘 투과 끔, 1048576 방향 없는 하늘 가림 (옛 식), 64 옛 대기 원근 (화소마다), 128 SSR 다 쏨, 2097152 가린 잎 투과 빛 끔. 측정 CAU_DBG 6 잎 / 해 받음, 7 / 8 주변 정반사 성분
     s = surfaceCore(S, h, ro, rd, (pf & 256u) ? -1.0f : (h.dist + coneD) * pixAngle, float2(-1));
     gP = s.p; primT = h.dist;
     if (pf & 65536u) s.flags &= ~F_LEAF;   /* 12-05 시험 65536: 잎 투과 끔 (경로 추적과 짝) */
@@ -501,7 +521,7 @@ kernel void rasterShade(uint2 gid [[thread_position_in_grid]],
       if (dbgm != 12u && dbgm != 13u && !((pf & 131072u) && dot(s.ng, sunD) < 0)) L += evalBRDF(s, lb, v, sunD) * sunE * sh;   /* 시험 131072: 해 투과 끔 */
     }
     // 하늘 / 되비침 (프로브 가림)
-    ProbeS pr; if (pf & 2048u) { for (int a = 0; a < 6; a++) { pr.c[a] = 0.5f; pr.oa[a] = 0.15f; } pr.alb = 0.15f; pr.w = 0; } else pr = probeSample(R, probeV, probeV2, probeV3, probeV4, probeV5, probeA, probeB, s.p, s.n);
+    ProbeS pr; if (pf & 2048u) { for (int a = 0; a < 6; a++) { pr.c[a] = 0.5f; pr.oa[a] = 0.15f; } pr.alb = 0.15f; pr.w = 0; } else pr = probeSample(R, probeK1, probeK2, probeB, s.p, s.n);
     if (R.tune.w > 0.5f) { pr.w = 0; }   // 시험: 가림 끔 (열린 땅)
     // 가린 면 (둘레 땅 / 벽 / 잎) 이 해를 받는 몫: 법선 쪽 (조금 아래로 기운) 1.5 / 4 / 8 m 세 점의 그림자 지도 값 (화소마다 흔들어 시간 확대가 평균)
     float fsun = 0;
@@ -546,7 +566,20 @@ kernel void rasterShade(uint2 gid [[thread_position_in_grid]],
       return skyIrr.sample(cs, n).rgb * skyV + (occT * (occL * occAlb(pr, n) + occLs * occSide(pr, n)) + occTl * occL * trn) * (1 - vc);
     };
     float3 dbgSpec = float3(-1);
-    float ao = R.tune2.w > 0.5f ? aoT.read(gid).r : 1.0f;   // GTAO (가까운 가림)
+    float ao = 1.0f;   // GTAO (가까운 가림). 반 해상도면 깊이 맞춘 쌍선형으로 키움 (깊이가 다른 칸은 무게를 줄여 가장자리 번짐 없게)
+    if (R.tune2.w > 0.5f) {
+      if (aoT.get_width() == depthT.get_width()) ao = aoT.read(gid).r;
+      else {
+        float zp = R.projP.z / max(depthT.read(gid), 1e-7f); float2 hp = float2(gid) * 0.5f; int2 b0 = int2(floor(hp)); float2 f = hp - float2(b0);
+        int2 hm = int2(aoT.get_width(), aoT.get_height()) - 1; float sw = 0, sa = 0, best = 1e9, bestA = 1;
+        for (int k = 0; k < 4; k++) { int2 o = int2(k & 1, k >> 1); int2 q = clamp(b0 + o, int2(0), hm);
+          float zq = R.projP.z / max(depthT.read(uint2(min(q * 2, int2(depthT.get_width(), depthT.get_height()) - 1))), 1e-7f);
+          float dz = abs(zq - zp) / max(zp, 1e-3f); float a = aoT.read(uint2(q)).r;
+          float w = (o.x ? f.x : 1 - f.x) * (o.y ? f.y : 1 - f.y) / (1 + dz * dz * 2500);   // 깊이 2 % 차이면 무게 절반
+          sw += w; sa += w * a; if (dz < best) { best = dz; bestA = a; } }
+        ao = sw > 1e-3f ? sa / sw : bestA;
+      }
+    }
     float3 Ed = indirect(s.n) * ao;
     float3 kd = (1 - F_Schlick(lb.f0, NoV));
     L += lb.diff * Ed * kd / PI;
@@ -560,14 +593,15 @@ kernel void rasterShade(uint2 gid [[thread_position_in_grid]],
       if (r.y > 0) Ls = mix(occE / PI, Ls, so);
       float vcn = pr.w > 0 ? saturate(visCos(pr, s.n) / max((1 + s.n.y) * 0.5f, 0.05f)) * ao : ao;   // 12-05: 프로브 법선 쪽 열림 x GTAO 로 정반사 가림 (Lagarde 2014). GTAO 만 쓰면 수관 / 창 정반사가 경로 추적보다 0.24 밝았음
       so = saturate(pow(NoV + vcn, exp2(-16.0f * s.rough - 1.0f)) - 1 + vcn); Ls *= so;
-      if (s.rough < 0.35f) { float4 sr = ssrTrace(R, U, depthT, prevC, s.p + s.ng * 0.02f, r, dith); Ls = mix(Ls, sr.rgb, sr.a * saturate((0.35f - s.rough) / 0.15f)); }   // 매끈한 면: 화면 공간 반사
       float3 spec = envBRDF(lb.f0, s.rough, NoV);
       if (s.flags & F_COAT) spec += F_Schlick(float3(0.04f), NoV);
+      float wS = saturate((0.35f - s.rough) / 0.15f);
+      if (s.rough < 0.35f && (luminance(spec) * wS > 0.02f || ((U.flags >> 8) & 128u))) { float4 sr = ssrTrace(R, U, depthT, prevC, s.p + s.ng * 0.02f, r, dith); Ls = mix(Ls, sr.rgb, sr.a * wS); }   // 매끈한 면: 화면 공간 반사. 12-05 밤: 반사 몫 (정반사 알베도 x 섞는 몫) 이 2 % 밑이면 안 쏨 (M1 SSR 4.1 ms 의 대부분이 거의 안 보이는 화소). 시험 128 = 다 쏨
       if (!(pf & 16384u)) L += spec * Ls;
       { uint dg = (U.flags >> 4) & 15u; if (dg == 7u || dg == 8u) dbgSpec = dg == 7u ? float3(luminance(spec), so, s.rough) : float3(luminance(Ls / max(so, 1e-4f)), luminance(spec * Ls), luminance(Ed) * luminance(lb.diff) / PI); }   /* 12-05 측정 7 / 8: 주변 정반사 성분 */   // 시험 16384: 주변 정반사 끔
     }
     L += s.emis * U.sunIllum.w;
-    { uint dbg = (U.flags >> 4) & 15u;   // 측정용 (CAU_DBG + CAU_LIN): 10 하늘 열림 (위 / 법선), 11 해 그림자, 12 프로브 무게, 13 간접 조도 / 직접
+    if (kDebugOut) { uint dbg = (U.flags >> 4) & 15u;   // 측정용 (CAU_DBG + CAU_LIN): 10 하늘 열림 (위 / 법선), 11 해 그림자, 12 프로브 무게, 13 간접 조도 / 직접
       if (dbg == 7u || dbg == 8u) L = dbgSpec * 16;
       if (dbg == 6u) L = float3(0, (s.flags & F_LEAF) ? 0.5f : 0.0f, sh * 0.5f);   /* 12-05 측정 6: 해 받음 (경로 추적 dbg 1 + 시험 524288 과 짝) */
       if (dbg == 10u) L = float3(pr.w > 0 ? visCos(pr, s.n) : -1, pr.w > 0 ? visCos(pr, float3(0, 1, 0)) : -1, fsun) * 16;
@@ -583,47 +617,26 @@ kernel void rasterShade(uint2 gid [[thread_position_in_grid]],
       float I = Lm.posFlux.w * (0.7f * down / PI + 0.3f / (4 * PI));
       L += evalBRDF(s, lb, v, Ld) * Lm.colRad.rgb * (I / d2) * U.sunIllum.w;
     }
-    // 유리 / 물 한 겹 (불투명 면 앞)
-    HitRec g;
-    if (refrOK || (visHit(S, raws, tab, gvis.read(gid).xy, ro0, rd0, g) && g.dist < h.dist + 1e-3f)) {
-      if (refrOK) g = gw;
-      Surf gs = refrOK ? gsw : surfaceCore(S, g, ro0, rd0, g.dist * pixAngle, float2(-1));
-      primT = g.dist;
-      float c = saturate(dot(gs.n, -rd0));
-      float3 r = reflect(rd0, gs.n); float3 rr = r; if (rr.y < 0.01f) rr.y = 0.01f; rr = normalize(rr);
-      ProbeS gp = probeSample(R, probeV, probeV2, probeV3, probeV4, probeV5, probeA, probeB, gs.p, gs.n);
-      float so = gp.w > 0 ? mix(1.0f, saturate(visCos(gp, r) / max((1 + r.y) * 0.5f, 0.05f)), R.tune2.x) : 1.0f;
-      constexpr sampler cs3(filter::linear);
-      float3 Lr = r.y > 0 ? mix(occE / PI, skyRad.sample(cs3, rr).rgb, so) : occE / PI;
-      float4 sr = ssrTrace(R, U, depthT, prevC, gs.p + gs.ng * 0.02f, r, dith); Lr = mix(Lr, sr.rgb, sr.a);   // 물 / 유리: 화면 공간 반사 (나무 / 건물이 비침)
-      if (((U.flags >> 4) & 15u) == 10u) { L = float3(sr.a, (gs.flags & F_WATER) ? 1.0f : 0.0f, F_Dielectric(c, 1.0f / 1.333f)) * 16; primT = -1; outColor.write(float4(L, 1), gid); return; }   // 측정: SSR 맞음 / 물 / 프레넬
-      if (gs.flags & F_WATER) {
-        float Rf = F_Dielectric(c, 1.0f / 1.333f);
-        // 12-05: 굴절 (n 1.333) 로 물속 길이 짧아짐: 시선이 비스듬해도 물속에선 가파름. 깊이 = 물 면 - 바닥 (시선 그대로 맞은 바닥 점), 길 = 깊이 / cos(굴절각)
-        //  (전엔 시선 길이 그대로라 10 m 앞 바닥이 투과 0.06 으로 검었음, 경로 추적은 바닥 돌이 맑게 보임). 바닥에 닿는 빛도 깊이만큼 줄임
-        float depthW = max(gs.p.y - (ro.y + rd.y * h.dist), 0.0f);
-        float sinT = sqrt(saturate(1 - c * c)) / 1.333f, cosT = sqrt(saturate(1 - sinT * sinT));
-        float dw = refrOK ? h.dist : depthW / max(cosT, 0.2f); /* 굴절로 맞혔으면 꺾인 길 그대로 */ float3 st = WSIG_A + WSIG_S, Tr = exp(-st * dw);
-        L *= exp(-st * depthW * 1.15f);   // 바닥에 닿기 전 물속 (해 / 하늘 평균 길 어림 1.15 x 깊이)
-        float shw = sunShadow(R, shadowMap, gs.p, float3(0, 1, 0), sunD, dith * 6.2832f) * cloudShadow(U, gs.p, sunD);
-        float3 wE = sunE * max(sunD.y, 0.0f) * shw + shIrradiance(A, float3(0, 1, 0));
-        float3 Lt0f = L * Tr;
-        float3 Lt = L * Tr + (1 - Tr) * (WSIG_S / st) * wE * (1.0f / (4 * PI));
-        L = Rf * Lr + (1 - Rf) * Lt;
-        if (((U.flags >> 4) & 15u) == 5u) { L = float3(luminance(Rf * Lr), luminance((1 - Rf) * Lt0f), luminance((1 - Rf) * (Lt - Lt0f))) * 4; outColor.write(float4(L, 1), gid); return; }   /* 12-05 밤 측정 5: 물 반사 / 바닥 / 물속 산란 */
-      } else if ((gs.flags & F_GLASS) && !(gs.kind == 11 && fract(dot(gs.p.xz, normalize(float2(-gs.ng.z, gs.ng.x))) / 0.11f) >= 0.16f)) {
-        float Rf = F_Dielectric(c, 1.0f / 1.5f); Rf = 2 * Rf / (1 + Rf);
-        L = Rf * Lr + (1 - Rf) * L * mix(float3(1), gs.base, 0.6f);
-      }
-      gP = gs.p;
+    if (glassF) {   // 유리 / 물 층 몫은 rasterGlass 가 마저 함: 여기선 바닥 (또는 유리 뒤) 빛, 물 면 자리 (움직임 / 대기 원근), 물속 길 / 깊이만 남김
+      primT = gw.dist; gP = ro0 + rd0 * gw.dist;
+      outAux.write(float4(refrOK ? h.dist : -1.0f, max(gP.y - (ro.y + rd.y * h.dist), 0.0f), 0, 0), gid);
     }
   }
   // 대기 원근 (첫 면까지)
-  if (U.params.z > 0 && primT > 0 && !((U.flags >> 8) & 512u)) {
-    AtmoParams AP = atmoParams(U.atmo.w);
-    float3 o = float3(0, AP.Rg + U.atmo.z, 0), tr;
-    float3 ins = integrateScatter(AP, transLUT, msLUT, o, rd0, primT * 1e-3f, sunD, 8, tr) * U.sunIllum.rgb;
-    L = L * tr + ins;
+  if (U.params.z > 0 && primT > 0 && !glassF && !((U.flags >> 8) & 512u)) {
+    if ((U.flags >> 8) & 64u) {   // 시험 64: 옛 식 (화소마다 8 걸음)
+      AtmoParams AP = atmoParams(U.atmo.w);
+      float3 o = float3(0, AP.Rg + U.atmo.z, 0), tr;
+      float3 ins = integrateScatter(AP, transLUT, msLUT, o, rd0, primT * 1e-3f, sunD, 8, tr) * U.sunIllum.rgb;
+      L = L * tr + ins;
+    } else {   // 12-05 밤: 대기 원근 LUT (apLUT, Hillaire 2020 식 froxel 32x32x32) 한 번 읽기. 화소마다 8 걸음 적분이 M1 셰이딩 1.4 ms 였음
+      constexpr sampler ls(filter::linear, address::clamp_to_edge);
+      float w = sqrt(saturate(primT * 1e-3f / AP_DMAX)); float2 uv = (float2(gid) + 0.5f + U.jitter) / float2(U.size);
+      float z = max(w - 0.5f / AP_N, 0.5f / AP_N);
+      float3 ins = apIns.sample(ls, float3(uv, z)).rgb, tr = apTr.sample(ls, float3(uv, z)).rgb;
+      if (w < 1.0f / AP_N) { float k = w * AP_N; ins *= k; tr = mix(float3(1), tr, k); }
+      L = L * tr + ins;
+    }
   }
   L = min(L, float3(64.0f)); if (any(isnan(L)) || any(isinf(L))) L = 0;
   outColor.write(float4(L, 1), gid);
@@ -631,4 +644,76 @@ kernel void rasterShade(uint2 gid [[thread_position_in_grid]],
   if (!hit) { cc = U.viewProj * float4(rd * 1e5f + ro, 1); pc = U.prevViewProj * float4(rd * 1e5f + ro, 1); }
   float2 mv = (pc.xy / pc.w - cc.xy / cc.w) * float2(0.5f, -0.5f) * float2(U.size);
   outMotion.write(float4(mv, 0, 0), gid);
+}
+
+// 12-05 밤: 유리 / 물 한 겹 (rasterShade 뒤). 큰 셰이딩 커널에서 떼어 냄: 이 코드가 있기만 해도 모든 화소의 레지스터가 늘어 M1 셰이딩이 15 % 느렸음 (물 없는 tw6 17.0 -> 14.4 ms).
+//  유리 / 물이 없는 화소는 첫 줄에서 끝남. rasterShade 가 바닥 (굴절) / 유리 뒤 빛을 color 에, 물속 길 / 깊이를 aux 에 써 둠. 대기 원근은 여기서 (물 면까지)
+kernel void rasterGlass(uint2 gid [[thread_position_in_grid]],
+                        constant Uniforms &U [[buffer(0)]],
+                        device const InstData *insts [[buffer(2)]], device const SubMesh *subs [[buffer(3)]], device const Material *mats [[buffer(4)]],
+                        device const uint *indices [[buffer(5)]], device const packed_float3 *pos [[buffer(6)]], device const VAttr *attrs [[buffer(7)]],
+                        device const TexSet *texsets [[buffer(8)]], device const Material *classMats [[buffer(9)]], device const Lamp *lamps [[buffer(11)]],
+                        device const RInst *raws [[buffer(12)]], constant RShade &R [[buffer(13)]], device const SkyAmb &A [[buffer(14)]], device const uint *tab [[buffer(15)]],
+                        texture2d<float> transLUT [[texture(0)]], texture2d<float> msLUT [[texture(1)]],
+                        texture2d<float, access::read_write> color [[texture(3)]], texture2d<uint> classMap [[texture(11)]], texture2d<float> tintMap [[texture(12)]],
+                        texture2d<uint, access::read> gvis [[texture(15)]], depth2d_array<float> shadowMap [[texture(16)]], texture2d<float> probeB [[texture(19)]],
+                        depth2d<float, access::read> depthT [[texture(23)]], texture2d<float> prevC [[texture(24)]], texturecube<float> skyRad [[texture(26)]],
+                        texture3d<float> apIns [[texture(4)]], texture3d<float> apTr [[texture(6)]], texture3d<uint> probeK1 [[texture(7)]], texture3d<uint> probeK2 [[texture(8)]],
+                        texture2d<float, access::read> aux [[texture(9)]]) {
+  if (gid.x >= U.size.x || gid.y >= U.size.y) return;
+  uint2 gv = gvis.read(gid).xy; if (gv.x == 0xFFFFFFFFu) return;
+  RScene S{insts, subs, mats, indices, pos, attrs, texsets, lamps, classMats, classMap, tintMap, U.night.x > 0 ? float2(U.night.z, U.night.w) : float2(0), int(U.camUp.w), (U.flags >> 8)};
+  float2 ndc = ((float2(gid) + 0.5f + U.jitter) / float2(U.size)) * 2 - 1; ndc.y = -ndc.y;
+  float3 rd0 = normalize(U.camFwd.xyz + U.camRight.xyz * (ndc.x * U.camPos.w * U.camRight.w) + U.camUp.xyz * (ndc.y * U.camPos.w)), ro0 = U.camPos.xyz;
+  HitRec g; if (!visHit(S, raws, tab, gv, ro0, rd0, g)) return;
+  float dd = depthT.read(gid); float dOp = dd > 0 ? (R.projP.z / dd) / max(dot(rd0, U.camFwd.xyz), 1e-3f) : 1e30f;   // 불투명 면까지 거리 (깊이 버퍼, 역 Z)
+  if (!(g.dist < dOp + 1e-3f)) return;
+  float pixAngle = 2 * U.camPos.w / float(U.size.y) * U.extra.x;
+  uint hh = pcg(gid.x * 1973u + gid.y * 9277u + U.frame * 26699u); float dith = float(hh & 1023u) / 1023.0f;
+  float3 sunD = U.sunDir.xyz, sunE = sunRadianceScale(U, transLUT, sunD);
+  Surf gs = surfaceCore(S, g, ro0, rd0, g.dist * pixAngle, float2(-1));
+  float3 L = color.read(gid).rgb;
+  float c = saturate(dot(gs.n, -rd0));
+  float3 r = reflect(rd0, gs.n); float3 rr = r; if (rr.y < 0.01f) rr.y = 0.01f; rr = normalize(rr);
+  ProbeS gp = probeSample(R, probeK1, probeK2, probeB, gs.p, gs.n);
+  float3 occT = gp.alb / max(luminance(gp.alb), 1e-3f);
+  float3 occE = occT * (A.sunH.rgb * 0.5f * R.tune.x + A.skyH.rgb * R.tune.y) * 0.15f;   // 가린 쪽 반사 (어림: 둘레 해 몫 0.5)
+  float so = gp.w > 0 ? mix(1.0f, saturate(visCos(gp, r) / max((1 + r.y) * 0.5f, 0.05f)), R.tune2.x) : 1.0f;
+  constexpr sampler cs3(filter::linear);
+  float3 Lr = r.y > 0 ? mix(occE / PI, skyRad.sample(cs3, rr).rgb, so) : occE / PI;
+  float RfE = (gs.flags & F_WATER) ? F_Dielectric(c, 1.0f / 1.333f) : 1.0f;   // 물은 반사 몫 (프레넬) 이 2 % 밑이면 SSR 안 쏨. 시험 128 = 다 쏨
+  float4 sr = (RfE > 0.02f || ((U.flags >> 8) & 128u)) ? ssrTrace(R, U, depthT, prevC, gs.p + gs.ng * 0.02f, r, dith) : float4(0); Lr = mix(Lr, sr.rgb, sr.a);
+  if (((U.flags >> 4) & 15u) == 10u) { color.write(float4(float3(sr.a, (gs.flags & F_WATER) ? 1.0f : 0.0f, F_Dielectric(c, 1.0f / 1.333f)) * 16, 1), gid); return; }   // 측정: SSR 맞음 / 물 / 프레넬
+  if (gs.flags & F_WATER) {
+    float Rf = F_Dielectric(c, 1.0f / 1.333f);
+    float4 ax = aux.read(gid); float depthW = ax.y;
+    float sinT = sqrt(saturate(1 - c * c)) / 1.333f, cosT = sqrt(saturate(1 - sinT * sinT));
+    float dw = ax.x >= 0 ? ax.x : depthW / max(cosT, 0.2f); float3 st = WSIG_A + WSIG_S, Tr = exp(-st * dw);   // 굴절로 맞혔으면 꺾인 길 그대로
+    L *= exp(-st * depthW * 1.15f);   // 바닥에 닿기 전 물속 (해 / 하늘 평균 길 어림 1.15 x 깊이)
+    float shw = sunShadow(R, shadowMap, gs.p, float3(0, 1, 0), sunD, dith * 6.2832f) * cloudShadow(U, gs.p, sunD);
+    float3 wE = sunE * max(sunD.y, 0.0f) * shw + shIrradiance(A, float3(0, 1, 0));
+    float3 Lt0f = L * Tr;
+    float3 Lt = L * Tr + (1 - Tr) * (WSIG_S / st) * wE * (1.0f / (4 * PI));
+    L = Rf * Lr + (1 - Rf) * Lt;
+    if (((U.flags >> 4) & 15u) == 5u) { color.write(float4(float3(luminance(Rf * Lr), luminance((1 - Rf) * Lt0f), luminance((1 - Rf) * (Lt - Lt0f))) * 4, 1), gid); return; }   // 측정 5: 물 반사 / 바닥 / 물속 산란
+  } else if ((gs.flags & F_GLASS) && !(gs.kind == 11 && fract(dot(gs.p.xz, normalize(float2(-gs.ng.z, gs.ng.x))) / 0.11f) >= 0.16f)) {
+    float Rf = F_Dielectric(c, 1.0f / 1.5f); Rf = 2 * Rf / (1 + Rf);
+    L = Rf * Lr + (1 - Rf) * L * mix(float3(1), gs.base, 0.6f);
+  }
+  float primT = g.dist;
+  if (U.params.z > 0 && !((U.flags >> 8) & 512u)) {
+    if ((U.flags >> 8) & 64u) {
+      AtmoParams AP = atmoParams(U.atmo.w); float3 o = float3(0, AP.Rg + U.atmo.z, 0), tr;
+      float3 ins = integrateScatter(AP, transLUT, msLUT, o, rd0, primT * 1e-3f, sunD, 8, tr) * U.sunIllum.rgb; L = L * tr + ins;
+    } else {
+      constexpr sampler ls(filter::linear, address::clamp_to_edge);
+      float w = sqrt(saturate(primT * 1e-3f / AP_DMAX)); float2 uv = (float2(gid) + 0.5f + U.jitter) / float2(U.size);
+      float z = max(w - 0.5f / AP_N, 0.5f / AP_N);
+      float3 ins = apIns.sample(ls, float3(uv, z)).rgb, tr = apTr.sample(ls, float3(uv, z)).rgb;
+      if (w < 1.0f / AP_N) { float k = w * AP_N; ins *= k; tr = mix(float3(1), tr, k); }
+      L = L * tr + ins;
+    }
+  }
+  L = min(L, float3(64.0f)); if (any(isnan(L)) || any(isinf(L))) L = 0;
+  color.write(float4(L, 1), gid);
 }

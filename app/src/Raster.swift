@@ -261,7 +261,7 @@ enum RasterPrep {
               let big = cp.nt > 64; var remap = [UInt32: UInt32]()
               var tl = [UInt32](); tl.reserveCapacity(cp.nt * 3)
               for q in cp.tri0..<(cp.tri0 + cp.nt) { let t = Int(groupTris[gk][q]); for k in 0..<3 { tl.append(I[gr.indexOffset + t * 3 + k]) } }
-              if simpOn && cp.leaf && cp.nt == 4 {   // 잎 4 삼각형 (가운데 꼭짓점 하나를 넷이 나눔) -> 바깥 4 꼭짓점 고리로 2 삼각형
+              if cp.leaf && cp.nt == 4 {   // 잎 4 삼각형 (가운데 꼭짓점 하나를 넷이 나눔) -> 바깥 4 꼭짓점 고리로 2 삼각형 (12-05 밤: 모든 단계)
                 var cnt = [UInt32: Int](); for v in tl { cnt[v, default: 0] += 1 }
                 let outer = cnt.filter { $0.value == 2 }.map { $0.key }
                 if cnt.count == 5, cnt.values.contains(4), outer.count == 4 {
@@ -298,6 +298,31 @@ enum RasterPrep {
         M.geoLo.append(M.geoLo[g] - SIMD3(repeating: ls * sc)); M.geoHi.append(M.geoHi[g] + SIMD3(repeating: ls * sc))
       }
       M.lodOf[g] = lods
+      // 12-05 밤: 원본 (L0) 잎도 2 삼각형 연 모양으로 (가운데 잎맥 접힘 0.12 W 는 몇 m 밖에선 안 보이고, 꼭짓점 법선 (n ± 0.35 w) 은 그대로라 빛 결도 같음).
+      //  가까운 나무 셋이 가시성 삼각형의 40 % (원형 하나 L0 약 1 M) 였음. 그림자 지도도 같은 형상이라 같이 줄어듦. CAU_LEAFKITE=0 = 끔
+      if ProcessInfo.processInfo.environment["CAU_LEAFKITE"] != "0" {
+        var newGroups = B.geos[g].groups
+        for (gk, gr) in G.groups.enumerated() {
+          var out = [UInt32](); out.reserveCapacity(gr.count); var changed = false
+          for cp in groupComps[gk] {
+            var tl = [UInt32](); for q in cp.tri0..<(cp.tri0 + cp.nt) { let t = Int(groupTris[gk][q]); for k in 0..<3 { tl.append(B.idx[gr.indexOffset + t * 3 + k]) } }
+            if cp.leaf && cp.nt == 4 {
+              var cnt = [UInt32: Int](); for v in tl { cnt[v, default: 0] += 1 }
+              let outer = cnt.filter { $0.value == 2 }.map { $0.key }
+              if cnt.count == 5, cnt.values.contains(4), outer.count == 4 {
+                var nb = [UInt32: [UInt32]]()
+                for t in 0..<4 { let tri = Array(tl[t * 3..<t * 3 + 3]).filter { cnt[$0] == 2 }; if tri.count == 2 { nb[tri[0], default: []].append(tri[1]); nb[tri[1], default: []].append(tri[0]) } }
+                var ring = [outer[0]]; var prev = UInt32.max
+                while ring.count < 4, let nx = nb[ring.last!]?.first(where: { $0 != prev && !ring.contains($0) }) { prev = ring.last!; ring.append(nx) }
+                if ring.count == 4 { tl = [ring[0], ring[1], ring[2], ring[0], ring[2], ring[3]]; changed = true }
+              }
+            }
+            out += tl
+          }
+          if changed { for (i, v) in out.enumerated() { B.idx[gr.indexOffset + i] = v }; newGroups[gk] = (indexOffset: gr.indexOffset, count: out.count, mat: gr.mat) }
+        }
+        B.geos[g].groups = newGroups
+      }
     }
     M.info = String(format: "래스터 준비: 칸 나눈 형상 %d (%.1f s), 식물 LOD 형상 %d (삼각형 %d, %.1f s)", nChunked, t1.timeIntervalSince(t0), nLod, lodTris, Date().timeIntervalSince(t1))
     log(M.info)
@@ -366,9 +391,12 @@ final class RasterRenderer {
   static let shRedo = ProcessInfo.processInfo.environment["CAU_SHREDO"] == "1"
   var cascadeClamp: [Float] = [0.01, 0.01, 0.01, 0.01]   // 캐스케이드마다 하드웨어 기울기 치우침 상한 (깊이 단위)
   var cascadeSun: [SIMD3<Float>] = [.zero, .zero, .zero, .zero]
+  var probeK1: MTLTexture!, probeK2: MTLTexture!
+  var glassPSO: MTLComputePipelineState!, auxTex: MTLTexture!   // 12-05 밤: 유리 / 물 층 따로 (rasterGlass)
   var probeV: MTLTexture!, probeV2: MTLTexture!, probeV3: MTLTexture!, probeV4: MTLTexture!, probeV5: MTLTexture!, probeA: MTLTexture!, probeB: MTLTexture!
   var skyIrr: MTLTexture!, skyIrrPSO: MTLComputePipelineState!, skyIrrKey = ""
   var skyRad: MTLTexture!, skyRadPSO: MTLComputePipelineState!
+  var apPSO: MTLComputePipelineState!, apIns: MTLTexture!, apTr: MTLTexture!   // 대기 원근 LUT (12-05 밤)
   var skyBuf: MTLBuffer!, skyMPSO: MTLComputePipelineState!
   var tabBuf: MTLBuffer!
   var lists: [MTLBuffer] = []; var listIdx = 0
@@ -386,7 +414,12 @@ final class RasterRenderer {
     visPSO = try device.makeRenderPipelineState(descriptor: vd)
     let sd = MTLRenderPipelineDescriptor(); sd.vertexFunction = lib.makeFunction(name: "shadowVS"); sd.fragmentFunction = nil; sd.depthAttachmentPixelFormat = .depth32Float
     shadowPSO = try device.makeRenderPipelineState(descriptor: sd)
-    shadePSO = try device.makeComputePipelineState(function: lib.makeFunction(name: "rasterShade")!)
+    do {   // 12-05 밤: 함수 상수로 측정 출력 코드를 평소엔 빼고 컴파일 (CAU_DBG 일 때만 넣음), CAU_NOGLASS=1 = 유리 / 물 층 뺀 시험
+      let fc = MTLFunctionConstantValues(); var g = ProcessInfo.processInfo.environment["CAU_NOGLASS"] != "1"; var d = Renderer.dbg != 0 || ProcessInfo.processInfo.environment["CAU_DBGCODE"] == "1"
+      fc.setConstantValue(&g, type: .bool, index: 0); fc.setConstantValue(&d, type: .bool, index: 1)
+      shadePSO = try device.makeComputePipelineState(function: try lib.makeFunction(name: "rasterShade", constantValues: fc))
+      glassPSO = try device.makeComputePipelineState(function: lib.makeFunction(name: "rasterGlass")!)
+    }
     skyPSO = try device.makeComputePipelineState(function: lib.makeFunction(name: "skySH")!)
     skyMPSO = try device.makeComputePipelineState(function: lib.makeFunction(name: "skyAmbM")!)
     skyIrrPSO = try device.makeComputePipelineState(function: lib.makeFunction(name: "skyIrradiance")!)
@@ -394,6 +427,9 @@ final class RasterRenderer {
     let cd = MTLTextureDescriptor.textureCubeDescriptor(pixelFormat: .rgba16Float, size: 16, mipmapped: false); cd.usage = [.shaderRead, .shaderWrite]; cd.storageMode = .private
     skyIrr = device.makeTexture(descriptor: cd)
     skyRadPSO = try device.makeComputePipelineState(function: lib.makeFunction(name: "skyRadCube")!)
+    apPSO = try device.makeComputePipelineState(function: lib.makeFunction(name: "apLUT")!)
+    let ad = MTLTextureDescriptor(); ad.textureType = .type3D; ad.pixelFormat = .rgba16Float; ad.width = 32; ad.height = 32; ad.depth = 32; ad.usage = [.shaderRead, .shaderWrite]; ad.storageMode = .private
+    apIns = device.makeTexture(descriptor: ad); apTr = device.makeTexture(descriptor: ad)
     let rd2 = MTLTextureDescriptor.textureCubeDescriptor(pixelFormat: .rgba16Float, size: 64, mipmapped: false); rd2.usage = [.shaderRead, .shaderWrite]; rd2.storageMode = .private
     skyRad = device.makeTexture(descriptor: rd2)
     log("MetalFX: 시간 확대 \(MTLFXTemporalScalerDescriptor.supportsDevice(device) ? "됨" : "안 됨"), 프레임 보간 \(MTLFXFrameInterpolatorDescriptor.supportsDevice(device) ? "됨" : "안 됨")")
@@ -477,12 +513,25 @@ final class RasterRenderer {
       P.v5.withUnsafeBytes { probeV5.replace(region: MTLRegionMake3D(0, 0, 0, nx, nz, nl), mipmapLevel: 0, slice: 0, withBytes: $0.baseAddress!, bytesPerRow: nx * 4, bytesPerImage: nx * nz * 4) }
       for (t, dd) in [(probeV!, P.v), (probeV2!, P.v2), (probeV3!, P.v3), (probeV4!, P.v4)] { dd.withUnsafeBytes { t.replace(region: MTLRegionMake3D(0, 0, 0, nx, nz, nl), mipmapLevel: 0, slice: 0, withBytes: $0.baseAddress!, bytesPerRow: nx * 4, bytesPerImage: nx * nz * 4) } }
       P.a.withUnsafeBytes { probeA.replace(region: MTLRegionMake3D(0, 0, 0, nx, nz, nl), mipmapLevel: 0, slice: 0, withBytes: $0.baseAddress!, bytesPerRow: nx * 4, bytesPerImage: nx * nz * 4) }
+      // 12-05 밤: 같은 바이트를 두 장에 묶음 (K1 = V V2 V3 V4, K2 = V5 A, 칸마다 uint 하나씩) -> 셰이딩이 칸마다 여섯 번 대신 두 번 읽음. 옛 여섯 장은 비움 (약 55 MB)
+      do {
+        let n = nx * nz * nl
+        var k1 = [UInt32](repeating: 0, count: n * 4), k2 = [UInt32](repeating: 0, count: n * 2)
+        func w(_ d: Data) -> [UInt32] { d.withUnsafeBytes { Array($0.bindMemory(to: UInt32.self)) } }
+        let a0 = w(P.v), a1 = w(P.v2), a2 = w(P.v3), a3 = w(P.v4), a4 = w(P.v5), a5 = w(P.a)
+        for i in 0..<n { k1[i * 4] = a0[i]; k1[i * 4 + 1] = a1[i]; k1[i * 4 + 2] = a2[i]; k1[i * 4 + 3] = a3[i]; k2[i * 2] = a4[i]; k2[i * 2 + 1] = a5[i] }
+        probeK1 = tex3(.rgba32Uint, nx, nz, nl); probeK2 = tex3(.rg32Uint, nx, nz, nl)
+        k1.withUnsafeBytes { probeK1.replace(region: MTLRegionMake3D(0, 0, 0, nx, nz, nl), mipmapLevel: 0, slice: 0, withBytes: $0.baseAddress!, bytesPerRow: nx * 16, bytesPerImage: nx * nz * 16) }
+        k2.withUnsafeBytes { probeK2.replace(region: MTLRegionMake3D(0, 0, 0, nx, nz, nl), mipmapLevel: 0, slice: 0, withBytes: $0.baseAddress!, bytesPerRow: nx * 8, bytesPerImage: nx * nz * 8) }
+        probeV = tex3(.rgba8Unorm, 1, 1, 1); probeV2 = tex3(.rgba8Unorm, 1, 1, 1); probeV3 = tex3(.rgba8Unorm, 1, 1, 1); probeV4 = tex3(.rgba8Unorm, 1, 1, 1); probeV5 = tex3(.rgba8Unorm, 1, 1, 1); probeA = tex3(.rgba8Unorm, 1, 1, 1)
+      }
       let bd = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .r32Float, width: nx, height: nz, mipmapped: false); bd.usage = .shaderRead; bd.storageMode = .shared
       probeB = device.makeTexture(descriptor: bd)!
       P.base.withUnsafeBytes { probeB.replace(region: MTLRegionMake2D(0, 0, nx, nz), mipmapLevel: 0, withBytes: $0.baseAddress!, bytesPerRow: nx * 4) }
       RS.probeDims = SIMD4(UInt32(nx), UInt32(nz), UInt32(nl), 1)
       log("하늘 가림 프로브: \(nx)x\(nz)x\(nl) (\(P.stamp))")
     } else {
+      probeK1 = tex3(.rgba32Uint, 1, 1, 1); probeK2 = tex3(.rg32Uint, 1, 1, 1)
       probeV = tex3(.rgba8Unorm, 1, 1, 1); probeV2 = tex3(.rgba8Unorm, 1, 1, 1); probeV3 = tex3(.rgba8Unorm, 1, 1, 1); probeV4 = tex3(.rgba8Unorm, 1, 1, 1); probeV5 = tex3(.rg8Unorm, 1, 1, 1); probeA = tex3(.rgba8Unorm, 1, 1, 1)
       let bd = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .r32Float, width: 1, height: 1, mipmapped: false); bd.usage = .shaderRead; probeB = device.makeTexture(descriptor: bd)!
       RS.probeDims = SIMD4(1, 1, 1, 0)
@@ -493,7 +542,9 @@ final class RasterRenderer {
   func resize(render rs: SIMD2<Int>, output out: SIMD2<Int>) {
     func tex(_ f: MTLPixelFormat, _ u: MTLTextureUsage) -> MTLTexture { let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: f, width: rs.x, height: rs.y, mipmapped: false); d.usage = u; d.storageMode = .private; return device.makeTexture(descriptor: d)! }
     vis = tex(.rg32Uint, [.renderTarget, .shaderRead]); gvis = tex(.rg32Uint, [.renderTarget, .shaderRead]); depthG = tex(.depth32Float, [.renderTarget, .shaderRead])
-    prevColor = tex(.rgba16Float, [.shaderRead]); aoTex = tex(.r16Float, [.shaderRead, .shaderWrite])
+    prevColor = tex(.rgba16Float, [.shaderRead])
+    auxTex = tex(.rg16Float, [.shaderRead, .shaderWrite])   // 물속 길 / 깊이 (rasterShade -> rasterGlass)
+    do { let full = ProcessInfo.processInfo.environment["CAU_AOFULL"] == "1"; let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .r16Float, width: full ? rs.x : (rs.x + 1) / 2, height: full ? rs.y : (rs.y + 1) / 2, mipmapped: false); d.usage = [.shaderRead, .shaderWrite]; d.storageMode = .private; aoTex = device.makeTexture(descriptor: d) }   // 12-05 밤: GTAO 반 해상도 (CAU_AOFULL=1 = 화면 해상도)
     scaler = nil
     if MTLFXTemporalScalerDescriptor.supportsDevice(device) {
       let d = MTLFXTemporalScalerDescriptor()
@@ -693,10 +744,12 @@ final class RasterRenderer {
         e.setComputePipelineState(skyMPSO); e.setBuffer(skyBuf, offset: 0, index: 1); e.setTexture(skyRad, index: 0)   // 방향 있는 하늘 가림 표 (12-05)
         e.dispatchThreadgroups(MTLSize(width: 1, height: 1, depth: 1), threadsPerThreadgroup: MTLSize(width: 64, height: 1, depth: 1))
       }
+      e.setComputePipelineState(apPSO); e.setBytes(&Uc, length: MemoryLayout<Uniforms>.stride, index: 0); e.setTexture(r.transLUT, index: 0); e.setTexture(r.msLUT, index: 1); e.setTexture(apIns, index: 2); e.setTexture(apTr, index: 3)
+      e.dispatchThreads(MTLSize(width: 32, height: 32, depth: 32), threadsPerThreadgroup: MTLSize(width: 8, height: 8, depth: 1))   // 대기 원근 LUT (장마다: 보는 방향 따라 칸이 바뀜)
       if RS.tune2.w > 0.5 {   // GTAO (깊이만 읽음)
         e.setComputePipelineState(gtaoPSO); e.setBytes(&Uc, length: MemoryLayout<Uniforms>.stride, index: 0); e.setBytes(&RS, length: MemoryLayout<RShade>.stride, index: 13)
         e.setTexture(r.depth, index: 0); e.setTexture(aoTex, index: 1)
-        e.dispatchThreads(MTLSize(width: r.renderSize.x, height: r.renderSize.y, depth: 1), threadsPerThreadgroup: MTLSize(width: 8, height: 8, depth: 1))
+        e.dispatchThreads(MTLSize(width: aoTex.width, height: aoTex.height, depth: 1), threadsPerThreadgroup: MTLSize(width: 8, height: 8, depth: 1))
       }
       e.memoryBarrier(scope: .buffers); e.memoryBarrier(scope: .textures)
       e.setComputePipelineState(shadePSO)
@@ -712,7 +765,13 @@ final class RasterRenderer {
       e.setTexture(vis, index: 13); e.setTexture(gvis, index: 15); e.setTexture(shadowTex, index: 16)
       e.setTexture(probeV, index: 17); e.setTexture(probeA, index: 18); e.setTexture(probeB, index: 19); e.setTexture(probeV2, index: 20); e.setTexture(probeV3, index: 21); e.setTexture(skyIrr, index: 22)
       e.setTexture(r.depth, index: 23); e.setTexture(scaler != nil && !RasterRenderer.ssrLow ? r.output : prevColor, index: 24);   /* 12-05 밤: SSR 은 앞 장 MetalFX 출력 (화면 해상도, 지터 없음) 에서 읽음. 렌더 해상도 앞 장이면 물 반사가 흐렸음 (고주파 PT 의 1/3) */ e.setTexture(aoTex, index: 25); e.setTexture(skyRad, index: 26); e.setTexture(probeV4, index: 27); e.setTexture(probeV5, index: 28); e.setTexture(impA, index: 29); e.setTexture(impN, index: 30)
+      e.setTexture(apIns, index: 4); e.setTexture(apTr, index: 6); e.setTexture(probeK1, index: 7); e.setTexture(probeK2, index: 8); e.setTexture(auxTex, index: 9)
       e.dispatchThreads(MTLSize(width: r.renderSize.x, height: r.renderSize.y, depth: 1), threadsPerThreadgroup: MTLSize(width: 8, height: 8, depth: 1))
+      if ProcessInfo.processInfo.environment["CAU_NOGLASS"] != "1" {   // 유리 / 물 한 겹 (rasterShade 가 쓴 color / aux 위에)
+        e.memoryBarrier(scope: .textures)
+        e.setComputePipelineState(glassPSO)
+        e.dispatchThreads(MTLSize(width: r.renderSize.x, height: r.renderSize.y, depth: 1), threadsPerThreadgroup: MTLSize(width: 8, height: 8, depth: 1))
+      }
       e.endEncoding()
     }
     if scaler == nil || RasterRenderer.ssrLow { let bl = cb.makeBlitCommandEncoder()!; bl.copy(from: r.color, to: prevColor); bl.endEncoding() }   // 다음 프레임 SSR 용 (MetalFX 없을 때만)
