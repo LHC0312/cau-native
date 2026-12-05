@@ -432,7 +432,7 @@ kernel void rasterShade(uint2 gid [[thread_position_in_grid]],
   float3 ro = U.camPos.xyz;
   float3 sunD = U.sunDir.xyz;
   float3 sunE = sunRadianceScale(U, transLUT, sunD);
-  float pixAngle = 2 * U.camPos.w / float(U.size.y);
+  float pixAngle = 2 * U.camPos.w / float(U.size.y) * U.extra.x;   // 질감 원뿔: 출력 해상도 기준 (12-05 밤)
   uint hh = pcg(gid.x * 1973u + gid.y * 9277u + U.frame * 26699u); float dith = float(hh & 1023u) / 1023.0f;
 
   float3 L = 0; float3 gP = ro + rd * 1e5f; float primT = -1;
@@ -487,13 +487,16 @@ kernel void rasterShade(uint2 gid [[thread_position_in_grid]],
       bool upN = s.n.y > 0.7f; float2 hn = length(s.n.xz) > 1e-3f ? normalize(s.n.xz) : float2(1, 0);
       float3 t1, b1; basis(s.n, t1, b1);
       const float rr[3] = { 1.5f, 4.0f, 8.0f };
-      for (int k = 0; k < ((pf & 4096u) ? 0 : 3); k++) {
-        float a = (dith + float(k) * 0.333f) * 6.2832f; float3 qp;
-        if (upN) qp = s.p + s.n * rr[k] + (t1 * cos(a) + b1 * sin(a)) * (rr[k] * 0.5f);
-        else { float2 xz = s.p.xz + hn * rr[k] + float2(cos(a), sin(a)) * (rr[k] * 0.5f); qp = float3(xz.x, groundH(R, probeB, xz, s.p.y - 1.0f) + 0.05f, xz.y); }
+      // 12-05 밤: 화소마다 흔든 3 점 (시간 확대가 평균하길 기대) 은 MetalFX 가 다 못 지워 벽 / 차 옆면에 자글거리는 알갱이로 남았음 (문짝 알갱이 5.2 -> 3.4).
+      //  둘레 해 몫은 화면에서 천천히 바뀌는 값이라 고정 6 점 (황금각) 으로 잼: 이웃 화소가 거의 같은 점을 봐 매끈하고 장마다 같음. 시험 4194304 = 옛 흔들기 3 점
+      bool oldF = (pf & 4194304u) != 0; int nf = (pf & 4096u) ? 0 : (oldF ? 3 : 6);
+      for (int k = 0; k < nf; k++) {
+        float a = oldF ? (dith + float(k) * 0.333f) * 6.2832f : (float(k) * 0.618034f + 0.1f) * 6.2832f; float rk = rr[k % 3]; float3 qp;
+        if (upN) qp = s.p + s.n * rk + (t1 * cos(a) + b1 * sin(a)) * (rk * 0.5f);
+        else { float2 xz = s.p.xz + hn * rk + float2(cos(a), sin(a)) * (rk * 0.5f); qp = float3(xz.x, groundH(R, probeB, xz, s.p.y - 1.0f) + 0.05f, xz.y); }
         fsun += sunShadow1(R, shadowMap, qp);
       }
-      fsun = (pf & 4096u) ? 0.5f : fsun / 3.0f; }
+      fsun = (pf & 4096u) ? 0.5f : fsun / float(nf); }
     float3 occT = pr.alb / max(luminance(pr.alb), 1e-3f);   // 가린 면 색조 (평균 색 / 휘도)
     float3 occTl = occT * float3(1.1f, 1.15f, 0.6f); occTl /= max(luminance(occTl), 1e-3f);   // 잎 투과 색조 (경로 추적 lobe 투과색)
     float sk = dbgm == 13u ? 0.0f : 1.0f;

@@ -28,6 +28,17 @@ kernel void present(texture2d<float> src [[texture(0)]], texture2d<float, access
   if (P.pad1 != 0u) c = mix(c, src2.sample(s, uv).rgb, as_type<float>(P.pad1));   // 12-03: 멈춘 뒤 노이즈 제거 화면 -> 누적으로 천천히
   // 화이트 밸런스 (카메라 자동 WB 처럼 조명색을 중립으로, 80 %): von Kries, 선형 RGB
   if (P.pad0 == 1u) { dst.write(float4(sqrt(saturate(c / 16.0f)), 1), gid); return; }   // 측정용 선형 출력 (CAU_LIN=1)
+  if (P.pad2 != 0u && P.pad1 == 0u) {   // 12-05 밤: 시간 확대 뒤 대비 적응 선명화 (AMD FidelityFX RCAS 식, MIT). 이웃 4 개의 최소 / 최대로 넘침 없는 만큼만, 압축 공간 x/(1+x) 에서 잼
+    float2 t = 1.0f / float2(src.get_width(), src.get_height());
+    float3 cb = src.sample(s, uv + float2(0, -t.y)).rgb, cd = src.sample(s, uv + float2(-t.x, 0)).rgb, cf = src.sample(s, uv + float2(t.x, 0)).rgb, ch = src.sample(s, uv + float2(0, t.y)).rgb;
+    auto tm = [](float3 x) { x = max(x, 0.0f); return x / (1 + x); };
+    float3 b = tm(cb), d = tm(cd), e = tm(c), f = tm(cf), h = tm(ch);
+    float3 mn4 = min(min(b, d), min(f, h)), mx4 = max(max(b, d), max(f, h));
+    float3 hitMin = mn4 / max(4 * mx4, 1e-5f), hitMax = (1 - mx4) / min(4 * mn4 - 4, -1e-5f);
+    float3 lobeC = max(-hitMin, hitMax); float lobe = max(-0.1875f, min(max(lobeC.r, max(lobeC.g, lobeC.b)), 0.0f)) * as_type<float>(P.pad2);
+    float3 o = (lobe * (b + d + f + h) + e) / (4 * lobe + 1);
+    o = min(o, 0.999f); c = o / (1 - o);
+  }
   float3 I = max(ill[0].rgb, float3(1e-6f)); float3 wb = luminance(I) / I; c *= mix(float3(1.0f), wb, 0.8f);
   // 렌즈 비네팅 (cos^4 근사의 약한 형태)
   float2 d = (uv - 0.5f) * float2(float(P.outSize.x) / float(P.outSize.y), 1.0f);

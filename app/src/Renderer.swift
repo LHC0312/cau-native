@@ -32,6 +32,7 @@ struct SkySettings {
 }
 
 final class Renderer {
+  static let sharp: Float = { let st = Float(ProcessInfo.processInfo.environment["CAU_SHARP"] ?? "0.3") ?? 0.3; return st < 0 ? 0 : exp2(-st) }()   // 선명화 (stops, FSR 식; 음수 = 끔)
   static let perf: UInt32 = UInt32(ProcessInfo.processInfo.environment["CAU_PERF"] ?? "0") ?? 0   // 성능 시험 깃발 (1 = 캐시 모드 둘째 표면 질감 생략, 2 = 캐시 갱신 생략)
   static let linOut = ProcessInfo.processInfo.environment["CAU_LIN"] == "1"
   static let dbg: UInt32 = UInt32(ProcessInfo.processInfo.environment["CAU_DBG"] ?? "0") ?? 0
@@ -196,6 +197,7 @@ final class Renderer {
     let j = SIMD2(halton(Int(frame % 32) + 1, 2), halton(Int(frame % 32) + 1, 3)) - 0.5
     U.jitter = j
     U.size = SIMD2(UInt32(renderSize.x), UInt32(renderSize.y))
+    U.extra.x = (ProcessInfo.processInfo.environment["CAU_MIPBIAS"] == "0") ? 1 : min(1, Float(renderSize.y) / Float(max(outSize.y, 1)))   // 12-05 밤: 질감은 출력 해상도 기준 (시간 확대가 화소 사이 무늬를 모음). 렌더 기준이면 0.5 배율에서 질감이 한 단계 흐렸음
     U.frame = frame; U.accumIndex = accumN
     let cacheOn = useCache && !accumulate
     U.flags = (accumulate ? 1 : 0) | ((!accumulate && denoiser != nil) ? 2 : 0) | (cacheOn ? 4 : 0) | (cacheHalf ? (1 << 30) : 0) | (Renderer.dbg << 4) | (Renderer.perf << 8)   // CAU_DBG: 1 유리 / 창 가림판, 2 창 반사만, 3 창 실내만 (측정용)
@@ -268,6 +270,7 @@ final class Renderer {
     let enc = cb.makeComputeCommandEncoder()!
     enc.setComputePipelineState(psoPresent); enc.setTexture(src, index: 0); enc.setTexture(dst, index: 1); enc.setTexture(blend ?? src, index: 2)
     post.p1 = blend != nil && weight > 0 ? weight.bitPattern : 0   // 섞을 몫 (float 비트)
+    post.p2 = Renderer.sharp > 0 ? Renderer.sharp.bitPattern : 0   // 12-05 밤: RCAS 선명화 세기 (exp2(-stops))
     post.p0 = Renderer.linOut ? 1 : 0   // 측정용: 선형 HDR 을 sqrt(c / 16) 로 (톤 / WB / 비네팅 없음)
     enc.setBytes(&post, length: MemoryLayout<PostU>.stride, index: 0)
     enc.setBuffer(illBuf, offset: 0, index: 1)

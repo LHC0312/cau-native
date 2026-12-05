@@ -21,6 +21,7 @@ struct Uniforms {
   var accumIndex: UInt32 = 0
   var flags: UInt32 = 0
   var instanceCount: UInt32 = 0
+  var extra = SIMD4<Float>(1, 0, 0, 0)   // x = 첫 면 질감 원뿔 배율 (렌더 / 출력)
 }
 
 struct SubMesh { var indexOffset: UInt32; var vertexBase: UInt32; var matSlot: UInt32; var flags: UInt32 }
@@ -48,7 +49,7 @@ struct PostU { var inSize = SIMD2<UInt32>(0, 0); var outSize = SIMD2<UInt32>(0, 
 struct RawInstance { var m: (Float, Float, Float, Float, Float, Float, Float, Float, Float, Float, Float, Float); var options: UInt32; var mask: UInt32; var iftOffset: UInt32; var asIndex: UInt32 }
 
 func checkLayouts() {
-  precondition(MemoryLayout<Uniforms>.stride == 320, "Uniforms \(MemoryLayout<Uniforms>.stride)")
+  precondition(MemoryLayout<Uniforms>.stride == 336, "Uniforms \(MemoryLayout<Uniforms>.stride)")
   precondition(MemoryLayout<LampGPU>.stride == 32)
   precondition(MemoryLayout<Material>.stride == 64, "Material")
   precondition(MemoryLayout<VAttr>.stride == 24, "VAttr \(MemoryLayout<VAttr>.stride)")

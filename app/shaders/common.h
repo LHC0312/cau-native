@@ -24,6 +24,7 @@ struct Uniforms {
   uint accumIndex;        // 누적 모드: 지금까지 쌓은 장 수
   uint flags;             // bit0 = 누적 모드, bit1 = 안내 버퍼 씀
   uint instanceCount;
+  float4 extra;           // x = 첫 면 질감 원뿔 배율 = 렌더 / 출력 해상도 (시간 확대 mip 치우침 log2(렌더 / 출력), 12-05 밤), yzw = 남김
 };
 
 struct SubMesh { uint indexOffset; uint vertexBase; uint matSlot; uint flags; };

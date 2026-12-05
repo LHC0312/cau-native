@@ -605,7 +605,7 @@ kernel void pathTrace(uint2 gid [[thread_position_in_grid]],
       float3 c = thr * sky; if (b > 1) c *= min(1.0f, CLAMP_IND / max(luminance(c), 1e-6f)); L += c;
       break;
     }
-    coneW += spread * h.distance;
+    coneW += spread * h.distance * (b == 0 ? U.extra.x : 1.0f);   // 첫 면: 출력 해상도 기준 질감 (12-05 밤)
     float2 sj = float2(rng.next(), rng.next()); if (!accumMode && !((U.flags >> 8) & 16u)) sj = float2(-1);   // 실시간 = 세계 해시 (CAU_PERF 16 = 옛 방식)
     Surf s = surface(S, h, ro, rd, (((U.flags >> 8) & 1u) && b >= 1 && (U.flags & 4u)) || ((U.flags >> 8) & 256u) ? -1.0f : coneW, sj);   // 시험 256: 질감 끔
     s.rough = max(s.rough, pathRough); s.coatR = max(s.coatR, pathRough);
