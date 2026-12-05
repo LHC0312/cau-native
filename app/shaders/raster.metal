@@ -440,6 +440,29 @@ kernel void rasterShade(uint2 gid [[thread_position_in_grid]],
   uint2 vv = vis.read(gid).xy;
   bool imp = (vv.x >> 18) == 0x3FFFu && (vv.y >> 24) == 0xFFu && vv.x != 0xFFFFFFFFu;   // 먼 나무 임포스터 화소
   bool hit = imp || visHit(S, raws, tab, vv, ro, rd, h);
+  // 12-05 밤: 물 굴절. 시선을 물 면에서 꺾어 (n 1.333) 바닥과 만나는 점을 화면에 사영해 그 화소의 가시성 버퍼로 다시 맞힘 -> 그 면을 셰이딩.
+  //  곧은 시선은 비스듬히 볼 때 바닥을 깊이의 6 배 멀리서 만나 (꺾이면 1.1 배) 판석이 작고 흐리게 보였음 (경로 추적은 가까운 바닥이 또렷). 시험 8388608 = 끔
+  float3 ro0 = ro, rd0 = rd; bool refrOK = false; float coneD = 0; HitRec gw; Surf gsw;
+  if (hit && !imp && !((U.flags >> 8) & 8388608u) && visHit(S, raws, tab, gvis.read(gid).xy, ro, rd, gw) && gw.dist < h.dist) {
+    gsw = surfaceCore(S, gw, ro, rd, gw.dist * pixAngle, float2(-1));
+    if (gsw.flags & F_WATER) {
+      float3 nw = dot(gsw.n, rd) < 0 ? gsw.n : -gsw.n; float3 tr = refract(rd, nw, 1.0f / 1.333f);
+      float yf = ro.y + rd.y * h.dist;   // 곧은 시선이 맞은 바닥 높이 (바닥을 그 높이의 수평면으로 어림)
+      if (tr.y < -0.02f && gsw.p.y > yf) {
+        float3 pfl = gsw.p + tr * ((gsw.p.y - yf) / -tr.y);
+        float4 cq = R.vpJ * float4(pfl, 1);
+        if (cq.w > 0.05f) {
+          float2 uq = float2(cq.x / cq.w * 0.5f + 0.5f, 0.5f - cq.y / cq.w * 0.5f);
+          if (all(uq > 0) && all(uq < 1)) {
+            uint2 v2 = vis.read(uint2(uq * float2(U.size))).xy; HitRec h2;
+            bool imp2 = (v2.x >> 18) == 0x3FFFu && (v2.y >> 24) == 0xFFu && v2.x != 0xFFFFFFFFu;
+            float tExp = length(pfl - gsw.p);
+            if (!imp2 && visHit(S, raws, tab, v2, gsw.p, tr, h2) && h2.dist > 0 && abs(h2.dist - tExp) < max(0.25f, 0.5f * tExp) && (gsw.p.y - (gsw.p.y + tr.y * h2.dist)) > 0.005f) {   /* 사영한 화소가 앞 물체 (데크 등) 면 버림: 맞은 점이 물 밑, 바닥 어림 점 가까이 */ coneD = gw.dist; h = h2; ro = gsw.p; rd = tr; refrOK = true; }
+          }
+        }
+      }
+    }
+  }
   if (!hit) {
     L = skyColor(U, transLUT, skyLUT, rd, dith, 24, true);
   } else {
@@ -462,7 +485,7 @@ kernel void rasterShade(uint2 gid [[thread_position_in_grid]],
     } else
     // 시험 깃발 (CAU_PERF / rtcap --rcfg): 256 질감 끔, 512 대기 원근 끔, 2048 프로브 끔, 4096 둘레 해 몫 끔, 8192 정반사 하늘 끔, 16384 주변 정반사 끔
     //  12-05 밤: 32768 첫 면 정반사 끔 (경로 추적 dbg 10 과 짝), 65536 잎 투과 끔, 131072 해 투과 끔 (65536 / 131072 는 경로 추적도 같은 뜻), 262144 하늘 투과 끔, 1048576 방향 없는 하늘 가림 (옛 식), 2097152 가린 잎 투과 빛 끔. 측정 CAU_DBG 6 잎 / 해 받음, 7 / 8 주변 정반사 성분
-    s = surfaceCore(S, h, ro, rd, (pf & 256u) ? -1.0f : h.dist * pixAngle, float2(-1));
+    s = surfaceCore(S, h, ro, rd, (pf & 256u) ? -1.0f : (h.dist + coneD) * pixAngle, float2(-1));
     gP = s.p; primT = h.dist;
     if (pf & 65536u) s.flags &= ~F_LEAF;   /* 12-05 시험 65536: 잎 투과 끔 (경로 추적과 짝) */
     if ((pf & 32768u) && !(s.flags & (F_WINDOW | F_GLASS | F_WATER)) && s.metal < 0.5f) { s.ftint = 0; s.flags &= ~F_COAT; }   /* 12-05 시험 32768: 첫 면 정반사 끔 (경로 추적 dbg 10 과 짝) */
@@ -562,11 +585,12 @@ kernel void rasterShade(uint2 gid [[thread_position_in_grid]],
     }
     // 유리 / 물 한 겹 (불투명 면 앞)
     HitRec g;
-    if (visHit(S, raws, tab, gvis.read(gid).xy, ro, rd, g) && g.dist < h.dist + 1e-3f) {
-      Surf gs = surfaceCore(S, g, ro, rd, g.dist * pixAngle, float2(-1));
+    if (refrOK || (visHit(S, raws, tab, gvis.read(gid).xy, ro0, rd0, g) && g.dist < h.dist + 1e-3f)) {
+      if (refrOK) g = gw;
+      Surf gs = refrOK ? gsw : surfaceCore(S, g, ro0, rd0, g.dist * pixAngle, float2(-1));
       primT = g.dist;
-      float c = saturate(dot(gs.n, v));
-      float3 r = reflect(rd, gs.n); float3 rr = r; if (rr.y < 0.01f) rr.y = 0.01f; rr = normalize(rr);
+      float c = saturate(dot(gs.n, -rd0));
+      float3 r = reflect(rd0, gs.n); float3 rr = r; if (rr.y < 0.01f) rr.y = 0.01f; rr = normalize(rr);
       ProbeS gp = probeSample(R, probeV, probeV2, probeV3, probeV4, probeV5, probeA, probeB, gs.p, gs.n);
       float so = gp.w > 0 ? mix(1.0f, saturate(visCos(gp, r) / max((1 + r.y) * 0.5f, 0.05f)), R.tune2.x) : 1.0f;
       constexpr sampler cs3(filter::linear);
@@ -579,12 +603,14 @@ kernel void rasterShade(uint2 gid [[thread_position_in_grid]],
         //  (전엔 시선 길이 그대로라 10 m 앞 바닥이 투과 0.06 으로 검었음, 경로 추적은 바닥 돌이 맑게 보임). 바닥에 닿는 빛도 깊이만큼 줄임
         float depthW = max(gs.p.y - (ro.y + rd.y * h.dist), 0.0f);
         float sinT = sqrt(saturate(1 - c * c)) / 1.333f, cosT = sqrt(saturate(1 - sinT * sinT));
-        float dw = depthW / max(cosT, 0.2f); float3 st = WSIG_A + WSIG_S, Tr = exp(-st * dw);
+        float dw = refrOK ? h.dist : depthW / max(cosT, 0.2f); /* 굴절로 맞혔으면 꺾인 길 그대로 */ float3 st = WSIG_A + WSIG_S, Tr = exp(-st * dw);
         L *= exp(-st * depthW * 1.15f);   // 바닥에 닿기 전 물속 (해 / 하늘 평균 길 어림 1.15 x 깊이)
         float shw = sunShadow(R, shadowMap, gs.p, float3(0, 1, 0), sunD, dith * 6.2832f) * cloudShadow(U, gs.p, sunD);
         float3 wE = sunE * max(sunD.y, 0.0f) * shw + shIrradiance(A, float3(0, 1, 0));
+        float3 Lt0f = L * Tr;
         float3 Lt = L * Tr + (1 - Tr) * (WSIG_S / st) * wE * (1.0f / (4 * PI));
         L = Rf * Lr + (1 - Rf) * Lt;
+        if (((U.flags >> 4) & 15u) == 5u) { L = float3(luminance(Rf * Lr), luminance((1 - Rf) * Lt0f), luminance((1 - Rf) * (Lt - Lt0f))) * 4; outColor.write(float4(L, 1), gid); return; }   /* 12-05 밤 측정 5: 물 반사 / 바닥 / 물속 산란 */
       } else if ((gs.flags & F_GLASS) && !(gs.kind == 11 && fract(dot(gs.p.xz, normalize(float2(-gs.ng.z, gs.ng.x))) / 0.11f) >= 0.16f)) {
         float Rf = F_Dielectric(c, 1.0f / 1.5f); Rf = 2 * Rf / (1 + Rf);
         L = Rf * Lr + (1 - Rf) * L * mix(float3(1), gs.base, 0.6f);
@@ -596,7 +622,7 @@ kernel void rasterShade(uint2 gid [[thread_position_in_grid]],
   if (U.params.z > 0 && primT > 0 && !((U.flags >> 8) & 512u)) {
     AtmoParams AP = atmoParams(U.atmo.w);
     float3 o = float3(0, AP.Rg + U.atmo.z, 0), tr;
-    float3 ins = integrateScatter(AP, transLUT, msLUT, o, rd, primT * 1e-3f, sunD, 8, tr) * U.sunIllum.rgb;
+    float3 ins = integrateScatter(AP, transLUT, msLUT, o, rd0, primT * 1e-3f, sunD, 8, tr) * U.sunIllum.rgb;
     L = L * tr + ins;
   }
   L = min(L, float3(64.0f)); if (any(isnan(L)) || any(isinf(L))) L = 0;

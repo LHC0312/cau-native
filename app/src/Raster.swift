@@ -241,8 +241,12 @@ enum RasterPrep {
       // 단계: 잎 1/4^L, 껍질 굵기 문턱 (원형 키 10 m 기준 m)
       let barkR: [Float] = [0, 0.012, 0.03, 0.06, 0.12, 0.2, 0.3]
       var lods = [Int]()
-      for L in 1...(blade ? 2 : 6) {
-        let keep = pow(0.25, Float(L)), sc = pow(2, Float(L))   // 풀잎: 1/4^L 남기고 폭만 2^L 배 (4^L 배는 연못가 풀이 넓은 잎 카드로 보였음, 덮임은 단계마다 반)
+      // 12-05 밤: 나무 / 관목은 첫 단계에 잎을 다 두고 잎 하나를 2 삼각형 (가운데 잎맥 접힘 뺀 연 모양, 같은 윤곽) 으로만 줄임. 그 뒤 단계가 하나씩 밀림
+      //  (전: 첫 단계부터 1/4 만 남기고 2 배 -> 중간 거리 나무가 큰 잎 카드 덩어리로 보였음, 경로 추적은 촘촘). CAU_LEAFSIMP=1 = 켬 (기본 꺼짐: 가시성 M4 5.9 -> 10.3 ms, LOD 삼각형 4.9 -> 12 M, 사용자 고름 기다림)
+      let simpOn = !blade && ProcessInfo.processInfo.environment["CAU_LEAFSIMP"] == "1"
+      for L in 1...(blade ? 2 : (simpOn ? 7 : 6)) {
+        let ln = simpOn ? L - 1 : L
+        let keep = pow(0.25, Float(ln)), sc = pow(2, Float(ln))   // 풀잎: 1/4^L 남기고 폭만 2^L 배 (4^L 배는 연못가 풀이 넓은 잎 카드로 보였음, 덮임은 단계마다 반)
         var P2 = [Float](), A2 = [VAttr](), I2 = [UInt32](), groups = [(start: Int, count: Int, mat: Int)]()
         var remapK = [UInt32](), remapV = [UInt32]()   // 조각 안 꼭짓점 새 번호 (조각이 작아 선형 찾기)
         var nLeafKept = 0
@@ -250,15 +254,27 @@ enum RasterPrep {
           for (gk, gr) in G.groups.enumerated() {
             let s0 = I2.count
             for cp in groupComps[gk] {
-              let take = cp.leaf ? cp.h < keep : (!isTree || cp.r >= barkR[L])
+              let take = cp.leaf ? cp.h < keep : (!isTree || cp.r >= barkR[min(L, barkR.count - 1)])
               if !take { continue }
               if cp.leaf { nLeafKept += 1 }
               remapK.removeAll(keepingCapacity: true); remapV.removeAll(keepingCapacity: true)
               let big = cp.nt > 64; var remap = [UInt32: UInt32]()
-              for q in cp.tri0..<(cp.tri0 + cp.nt) {
-                let t = Int(groupTris[gk][q])
+              var tl = [UInt32](); tl.reserveCapacity(cp.nt * 3)
+              for q in cp.tri0..<(cp.tri0 + cp.nt) { let t = Int(groupTris[gk][q]); for k in 0..<3 { tl.append(I[gr.indexOffset + t * 3 + k]) } }
+              if simpOn && cp.leaf && cp.nt == 4 {   // 잎 4 삼각형 (가운데 꼭짓점 하나를 넷이 나눔) -> 바깥 4 꼭짓점 고리로 2 삼각형
+                var cnt = [UInt32: Int](); for v in tl { cnt[v, default: 0] += 1 }
+                let outer = cnt.filter { $0.value == 2 }.map { $0.key }
+                if cnt.count == 5, cnt.values.contains(4), outer.count == 4 {
+                  var nb = [UInt32: [UInt32]]()
+                  for t in 0..<4 { let tri = Array(tl[t * 3..<t * 3 + 3]).filter { cnt[$0] == 2 }; if tri.count == 2 { nb[tri[0], default: []].append(tri[1]); nb[tri[1], default: []].append(tri[0]) } }
+                  var ring = [outer[0]]; var prev = UInt32.max
+                  while ring.count < 4, let nx = nb[ring.last!]?.first(where: { $0 != prev && !ring.contains($0) }) { prev = ring.last!; ring.append(nx) }
+                  if ring.count == 4 { tl = [ring[0], ring[1], ring[2], ring[0], ring[2], ring[3]] }
+                }
+              }
+              for q in 0..<(tl.count / 3) {
                 for k in 0..<3 {
-                  let lv = I[gr.indexOffset + t * 3 + k]
+                  let lv = tl[q * 3 + k]
                   if big { if let m = remap[lv] { I2.append(m); continue } }
                   else if let j = remapK.firstIndex(of: lv) { I2.append(remapV[j]); continue }
                   let v = Int(lv) + G.vertexBase
@@ -346,6 +362,7 @@ final class RasterRenderer {
   let shadowRes = 2048
   var cascadeR: [Float] = [14, 56, 220, 800]
   var cascadeAt: [SIMD3<Float>?] = [nil, nil, nil, nil]
+  static let ssrLow = ProcessInfo.processInfo.environment["CAU_SSRLOW"] == "1"   // 시험: 옛 SSR 원천 (렌더 해상도 앞 장)
   static let shRedo = ProcessInfo.processInfo.environment["CAU_SHREDO"] == "1"
   var cascadeClamp: [Float] = [0.01, 0.01, 0.01, 0.01]   // 캐스케이드마다 하드웨어 기울기 치우침 상한 (깊이 단위)
   var cascadeSun: [SIMD3<Float>] = [.zero, .zero, .zero, .zero]
@@ -694,11 +711,11 @@ final class RasterRenderer {
       e.setTexture(r.classMap ?? r.transLUT, index: 11); e.setTexture(r.tintMap ?? r.transLUT, index: 12)
       e.setTexture(vis, index: 13); e.setTexture(gvis, index: 15); e.setTexture(shadowTex, index: 16)
       e.setTexture(probeV, index: 17); e.setTexture(probeA, index: 18); e.setTexture(probeB, index: 19); e.setTexture(probeV2, index: 20); e.setTexture(probeV3, index: 21); e.setTexture(skyIrr, index: 22)
-      e.setTexture(r.depth, index: 23); e.setTexture(prevColor, index: 24); e.setTexture(aoTex, index: 25); e.setTexture(skyRad, index: 26); e.setTexture(probeV4, index: 27); e.setTexture(probeV5, index: 28); e.setTexture(impA, index: 29); e.setTexture(impN, index: 30)
+      e.setTexture(r.depth, index: 23); e.setTexture(scaler != nil && !RasterRenderer.ssrLow ? r.output : prevColor, index: 24);   /* 12-05 밤: SSR 은 앞 장 MetalFX 출력 (화면 해상도, 지터 없음) 에서 읽음. 렌더 해상도 앞 장이면 물 반사가 흐렸음 (고주파 PT 의 1/3) */ e.setTexture(aoTex, index: 25); e.setTexture(skyRad, index: 26); e.setTexture(probeV4, index: 27); e.setTexture(probeV5, index: 28); e.setTexture(impA, index: 29); e.setTexture(impN, index: 30)
       e.dispatchThreads(MTLSize(width: r.renderSize.x, height: r.renderSize.y, depth: 1), threadsPerThreadgroup: MTLSize(width: 8, height: 8, depth: 1))
       e.endEncoding()
     }
-    do { let bl = cb.makeBlitCommandEncoder()!; bl.copy(from: r.color, to: prevColor); bl.endEncoding() }   // 다음 프레임 SSR 용
+    if scaler == nil || RasterRenderer.ssrLow { let bl = cb.makeBlitCommandEncoder()!; bl.copy(from: r.color, to: prevColor); bl.endEncoding() }   // 다음 프레임 SSR 용 (MetalFX 없을 때만)
     split(2)
     // MetalFX 시간 확대 -> r.output
     if let sc = scaler {
