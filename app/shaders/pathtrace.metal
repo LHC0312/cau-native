@@ -615,6 +615,7 @@ kernel void pathTrace(uint2 gid [[thread_position_in_grid]],
         o3.x = (s.flags & (F_WINDOW | F_GLASS)) ? 8.0f : (abs(s.ng.y) > 0.8f ? 2.0f : (abs(s.ng.y) < 0.3f ? 0.5f : 0.0f));
         o3.y = (s.flags & F_LEAF) ? 8.0f : 0.0f;
         float3 nn = dot(s.ng, vv) < 0 ? -s.ng : s.ng;
+        if ((U.flags >> 8) & 524288u) nn = dot(s.ng, sunD) > 0 ? s.ng : -s.ng;   /* 12-05 시험: 해 쪽 면에서 잼 (래스터 dbg 6 과 짝) */
         if (dot(nn, sunD) > 0.05f && luminance(shadowTrans(S, offsetRay(s.p, nn), sunD, 2e5f, IS, IA)) > 0.5f) o3.z = 8.0f;
         L = o3; primT = -1; break;
       }
@@ -637,6 +638,8 @@ kernel void pathTrace(uint2 gid [[thread_position_in_grid]],
         L = float3(acc[0], acc[1], acc[2]) / 64.0f; primT = -1; break;
       }
       if (b == 0 && (dbg == 11u || dbg == 12u || dbg == 13u || dbg == 14u)) { s.base = 1; s.metal = 0; s.rough = 1; s.ftint = 0; s.emis = 0; s.flags &= ~(F_LEAF | F_COAT | F_WINDOW | F_GLASS | F_WATER | F_PROXY); s.kind = 0; }   // 12-04 래스터 맞추기: 첫 면 = 흰 확산 (조도 / pi), 12 = 첫 면 해 직접 뺌 (간접만)
+      if (b == 0 && ((U.flags >> 8) & 65536u)) s.flags &= ~F_LEAF;   /* 12-05 시험 65536: 첫 면 잎 투과 끔 (래스터와 짝) */
+      if (b == 0 && dbg == 10u && !(s.flags & (F_WINDOW | F_GLASS | F_WATER)) && s.metal < 0.5f) { s.ftint = 0; s.flags &= ~F_COAT; }   /* 12-05 측정 10: 첫 면 정반사 끔 (유전체만, 창 / 유리 / 물 / 금속 빼고) -> 래스터 CAU_PERF 32768 과 짝 */
       if (b == 0 && (s.flags & F_WINDOW) && dbg == 2u) s.base = 0;          // 창: 반사만
       if (b == 0 && (s.flags & F_WINDOW) && dbg == 3u) s.ftint = 0;         // 창: 실내만
     }
@@ -689,7 +692,8 @@ kernel void pathTrace(uint2 gid [[thread_position_in_grid]],
       float3 Ld = normalize(t * (st * cos(ph)) + bb * (st * sin(ph)) + sunD * ct);
       float3 f = evalBRDF(s, lb, v, Ld);
       if (any(f > 0)) {
-        if ((b == 0 && ((U.flags >> 4) & 15u) == 12u) || ((U.flags >> 4) & 15u) >= 13u) f = 0;   // 측정: 12 첫 면 해 직접 뺌, 13 해 전부 뺌 (하늘빛만)
+        if ((b == 0 && ((U.flags >> 4) & 15u) == 12u) || ((U.flags >> 4) & 15u) >= 13u) f = 0;
+        if (b == 0 && ((U.flags >> 8) & 131072u) && dot(Ld, s.ng) < 0) f = 0;   /* 12-05 시험 131072: 첫 면 해 투과 끔 (래스터와 짝) */   // 측정: 12 첫 면 해 직접 뺌, 13 해 전부 뺌 (하늘빛만)
         float3 tr = (S.perf & 32u) ? float3(1) : shadowTrans(S, dot(Ld, s.ng) > 0 ? po : offsetRay(s.p, -s.ng), Ld, 2e5f, IS, IA);   // 시험 32: 해 그림자 광선 끔 (비용 재기)
         if (any(tr > 0)) { float pl = 1.0f / sunOmega, pb = pdfBRDF(s, lb, v, Ld); float3 c = thr * f * tr * sunL * cloudShadow(U, s.p, sunD) * (powerH(pl, pb) / pl); if (b > 0) c *= min(1.0f, CLAMP_IND / max(luminance(c), 1e-6f)); L += c; }
       }
@@ -840,7 +844,7 @@ kernel void bakeProbes(uint i [[thread_position_in_grid]], constant uint &n [[bu
   Isect I; I.assume_geometry_type(geometry_type::triangle); I.force_opacity(forced_opacity::opaque); I.accept_any_intersection(false);
   float3 p = pts[i].xyz;
   const int N = 256;
-  float cv[6] = {0, 0, 0, 0, 0, 0}, cw[6] = {0, 0, 0, 0, 0, 0}, ca[6] = {0, 0, 0, 0, 0, 0}, cs[6] = {0, 0, 0, 0, 0, 0}, co[6] = {0, 0, 0, 0, 0, 0}; float3 alb = 0; float nh = 0, back = 0;
+  float cv[6] = {0, 0, 0, 0, 0, 0}, cw[6] = {0, 0, 0, 0, 0, 0}, ca[6] = {0, 0, 0, 0, 0, 0}, cs[6] = {0, 0, 0, 0, 0, 0}, co[6] = {0, 0, 0, 0, 0, 0}; float3 alb = 0; float nh = 0, back = 0; float ct[6] = {0, 0, 0, 0, 0, 0};   /* 12-05: 잎 투과 알베도 (코사인 가중) */
   Rng rng{pcg(i * 7919u + 17u)};
   float3 ax = normalize(float3(rng.next() - 0.5f, rng.next() - 0.5f, rng.next() - 0.5f) + 1e-4f); float ang = rng.next() * 2 * PI;
   for (int k = 0; k < N; k++) {
@@ -870,7 +874,8 @@ kernel void bakeProbes(uint i [[thread_position_in_grid]], constant uint &n [[bu
     float3 ab = s.base * (1 - s.metal);
     alb += ab; nh += 1;
     bool upF = nf.y > 0.5f;   // 12-05: 위를 보는 가린 면 (땅 / 지붕: 수평 해 조도) 과 세운 / 아래 보는 면 (벽 / 잎 밑: 해를 덜 받음) 을 나눔 — 길 위쪽 가린 면을 땅처럼 셈해 열린 길 되비침이 6 배였음
-    for (int a = 0; a < 6; a++) { if (upF) ca[a] += wv[a] * luminance(ab); else cs[a] += wv[a] * luminance(ab) * saturate(1.0f + 2.0f * nf.y); co[a] += wv[a]; }   // 아래 보는 면은 0 쪽으로   // 축 반구 안 가린 면 알베도 (코사인 가중): 벽 앞 칸은 벽 자신도 맞으므로 구 전체 평균은 벽에 되비침을 크게 셈
+    for (int a = 0; a < 6; a++) { if (upF) ca[a] += wv[a] * luminance(ab); else cs[a] += wv[a] * luminance(ab) * saturate(1.0f + 2.0f * nf.y); co[a] += wv[a]; }
+    if (s.flags & F_LEAF) { float lt = luminance(s.base * float3(1.1f, 1.15f, 0.6f)); for (int a = 0; a < 6; a++) ct[a] += wv[a] * lt; }   /* 12-05: 가린 면이 잎이면 뒤쪽 빛이 비쳐 옴 (경로 추적 lobe 와 같은 투과색). 밑에서 본 수관이 밝음 */   // 아래 보는 면은 0 쪽으로   // 축 반구 안 가린 면 알베도 (코사인 가중): 벽 앞 칸은 벽 자신도 맞으므로 구 전체 평균은 벽에 되비침을 크게 셈
   }
   float bf = back / float(N);
   float valid = saturate(1 - (bf - 0.08f) / 0.17f);
@@ -881,7 +886,8 @@ kernel void bakeProbes(uint i [[thread_position_in_grid]], constant uint &n [[bu
   outV2[i] = uchar4(q(c[4]), q(c[5]), q(oa[4] * 2), q(oa[5] * 2));   // 알베도 x 2 (0..0.5)
   outV3[i] = uchar4(q(oa[0] * 2), q(oa[1] * 2), q(oa[2] * 2), q(oa[3] * 2));
   outV4[i] = uchar4(q(os[0] * 2), q(os[1] * 2), q(os[2] * 2), q(os[3] * 2));
-  outV5[i] = uchar4(q(os[4] * 2), q(os[5] * 2), 0, 0);
+  float tUp = co[2] > 0 ? ct[2] / co[2] : 0, tSide = (co[0] + co[1] + co[4] + co[5]) > 0 ? (ct[0] + ct[1] + ct[4] + ct[5]) / (co[0] + co[1] + co[4] + co[5]) : 0;
+  outV5[i] = uchar4(q(os[4] * 2), q(os[5] * 2), q(tUp * 2), q(tSide * 2));   // zw = 위 / 옆 가린 면의 잎 투과 알베도 x 2 (12-05)
   float3 a = nh > 0 ? alb / nh : float3(0.15f);
   outA[i] = uchar4(q(a.x), q(a.y), q(a.z), q(valid));
 }

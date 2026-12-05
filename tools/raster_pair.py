@@ -11,7 +11,7 @@ ap.add_argument('--eye', default='1.6'); ap.add_argument('--ev', default='13.7')
 ap.add_argument('--w', type=int, default=1280); ap.add_argument('--h', type=int, default=720)
 ap.add_argument('--out', default=None); ap.add_argument('--rargs', default=''); ap.add_argument('--tag', default='')
 ap.add_argument('--skip-pt', action='store_true'); ap.add_argument('--time', default=None)
-ap.add_argument('--lin', action='store_true')   # 선형 HDR (CAU_LIN: sqrt(c / 16), 톤 / 화이트 밸런스 없음) -> 영역 빛 세기 비교용
+ap.add_argument('--scale', default='0.5'); ap.add_argument('--lin', action='store_true')   # 선형 HDR (CAU_LIN: sqrt(c / 16), 톤 / 화이트 밸런스 없음) -> 영역 빛 세기 비교용
 a = ap.parse_args()
 nat = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 out = a.out or os.path.join(nat, 'shots', 'raster1204'); os.makedirs(out, exist_ok=True)
@@ -23,7 +23,7 @@ pt = os.path.join(out, f'{a.name}_pt{L}.png'); ra = os.path.join(out, f'{a.name}
 if not (a.skip_pt and os.path.exists(pt)):
     subprocess.run([os.path.join(nat, 'bin', 'cau'), 'shot', '--raster', '0', '--w', str(a.w), '--h', str(a.h), '--spp', a.spp, '--out', pt] + common, check=True, stderr=subprocess.DEVNULL, env=env)
 tmp = os.path.join(out, '_rt'); os.makedirs(tmp, exist_ok=True)
-r = subprocess.run([os.path.join(nat, 'bin', 'cau'), 'rtcap', '--raster', '1', '--w', str(a.w), '--h', str(a.h), '--scale', '0.5', '--display', '1', '--frames', '48', '--save', '1', '--outdir', tmp] + common + a.rargs.split(), capture_output=True, text=True, env=env)
+r = subprocess.run([os.path.join(nat, 'bin', 'cau'), 'rtcap', '--raster', '1', '--w', str(a.w), '--h', str(a.h), '--scale', a.scale, '--display', '1', '--frames', '48', '--save', '1', '--outdir', tmp] + common + a.rargs.split(), capture_output=True, text=True, env=env)
 for ln in r.stderr.splitlines():
     if '실시간' in ln or '래스터:' in ln: print(ln)
 os.replace(os.path.join(tmp, 'f047.png'), ra)

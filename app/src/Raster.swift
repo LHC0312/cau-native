@@ -92,7 +92,7 @@ final class RasterMeta {
         r.protoC = (geoLo[o.geo] + geoHi[o.geo]) / 2; r.protoR = length(geoHi[o.geo] - geoLo[o.geo]) / 2
         r.lodTris = levels.map { $0.reduce(0) { $0 + $1.triCount } }
         r.veg = RasterPrep.isVeg(o.name)
-        if RasterPrep.isBlade(o.name) { r.maxL = levels.count - 1; r.maxShadowC = 0; r.leafSize *= 0.12 }   // 풀잎: LOD 는 폭 (잎 길이의 약 1/8) 이 화소보다 작아질 때
+        if RasterPrep.isBlade(o.name) { r.maxL = levels.count - 1; r.maxShadowC = Int(ProcessInfo.processInfo.environment["CAU_BLADESH"] ?? "1") ?? 1;   /* 12-05: 캐스케이드 1 (56 m) 까지 드리움, 다시 그릴 때 M4 +0.1~0.5 ms. 0 이면 14 m 밖 잔디가 서로 가리지 않아 해 받는 몫 0.92 (경로 추적 0.59) */ r.leafSize *= 0.12 }   // 풀잎: LOD 는 폭 (잎 길이의 약 1/8) 이 화소보다 작아질 때
         else if o.name.hasPrefix("shrub") { r.maxShadowC = 1; r.cullPx = 1.5 }   // 관목 / 화단 덮개 덩이: 화면 반지름 1.5 화소 밑은 안 그림
         let c = (geoLo[o.geo] + geoHi[o.geo]) / 2, rad = length(geoHi[o.geo] - geoLo[o.geo]) / 2
         for M in o.xforms {
@@ -309,11 +309,13 @@ struct RShade {
   var tune2 = SIMD4<Float>(1.0, 1.5, 1, 1)
   var vpJ = matrix_identity_float4x4, invVpJ = matrix_identity_float4x4, view = matrix_identity_float4x4
   var projP = SIMD4<Float>(1, 1, 0.05, 0.5)   // w = GTAO 반지름 (12-05: 1 m 는 프로브와 겹쳐 차 / 수관을 25~30 % 더 어둡게 함)
+  var tune3 = SIMD4<Float>(0.5, 0, 0.05, 1)   // x = 잎 그림자 법선 밀기 (텍셀 배수), y = 잎 깊이 치우침 배수, z = 그림자 깊이 치우침 (m), w = 하드웨어 기울기 치우침 상한 (텍셀).
+  //  12-05 밤: 옛 값 (1.5, 1, 0.15 m, 상한 0.01 = 깊이 범위 3000 m 의 30 m) 은 해에 비스듬한 잎 / 풀잎을 그림자 지도에서 수십 cm~수 m 뒤로 밀어 수관 속 잎이 해를 받는 몫이 경로 추적 0.28 의 1.7 배 (0.47), 잔디 0.59 -> 0.92 였음. 잎 = 법선 밀기만 (얇은 면), 상한 1 텍셀
 }
 
 // 하늘 가림 프로브 자료 (data/probes/skyvis.bin, lzfse): 머리 64 B ("CAUP3 ...") + 기둥 바닥 높이 (float) + 축 열림 (+x -x +y -y) (uchar4) + (+z -z 열림, +z -z 가린 면 알베도 x2) (uchar4)
 //  + 축 위를 보는 가린 면 알베도 x2 (+x -x +y -y) (uchar4) + 축 세운 / 아래 보는 가린 면 알베도 x2 (+x -x +y -y) (uchar4) + (+z -z) (uchar2) + 가린 면 평균 알베도 rgb / 쓸 수 있음 (uchar4)
-//  V2 의 zw = 위를 보는 가린 면 (+z -z). 12-05 CAUP4
+//  V2 의 zw = 위를 보는 가린 면 (+z -z). 12-05 CAUP4. 12-05 밤 CAUP5: V5 4 B (zw = 위 / 옆 가린 면 잎 투과 알베도 x 2)
 enum ProbeFile {
   static let levels: [Float] = [0.3, 1.2, 2.5, 4.5, 7, 10, 14, 19, 26, 35, 47, 62]
   static let x0: Float = -560, z0: Float = -230, d: Float = 2, nx = 421, nz = 456
@@ -325,10 +327,10 @@ enum ProbeFile {
     guard d.count > 64 else { return nil }
     let hdr = String(data: d.prefix(64), encoding: .utf8)?.trimmingCharacters(in: CharacterSet(charactersIn: "\0 ")) ?? ""
     let nb = nx * nz * 4
-    guard hdr.hasPrefix("CAUP4"), d.count == 64 + nb + n * 22 else { log("프로브 파일 판 / 크기 다름 (\(hdr)) -> cau bakeprobes 로 다시 구움"); return nil }
+    guard hdr.hasPrefix("CAUP5"), d.count == 64 + nb + n * 24 else { log("프로브 파일 판 / 크기 다름 (\(hdr)) -> cau bakeprobes 로 다시 구움"); return nil }
     let base = d.subdata(in: 64..<(64 + nb)).withUnsafeBytes { Array($0.bindMemory(to: Float.self)) }
     let o = 64 + nb
-    return Loaded(base: base, v: d.subdata(in: o..<(o + n * 4)), v2: d.subdata(in: (o + n * 4)..<(o + n * 8)), v3: d.subdata(in: (o + n * 8)..<(o + n * 12)), v4: d.subdata(in: (o + n * 12)..<(o + n * 16)), v5: d.subdata(in: (o + n * 16)..<(o + n * 18)), a: d.subdata(in: (o + n * 18)..<d.count), stamp: hdr)
+    return Loaded(base: base, v: d.subdata(in: o..<(o + n * 4)), v2: d.subdata(in: (o + n * 4)..<(o + n * 8)), v3: d.subdata(in: (o + n * 8)..<(o + n * 12)), v4: d.subdata(in: (o + n * 12)..<(o + n * 16)), v5: d.subdata(in: (o + n * 16)..<(o + n * 20)), a: d.subdata(in: (o + n * 20)..<d.count), stamp: hdr)
   }
 }
 
@@ -344,11 +346,13 @@ final class RasterRenderer {
   let shadowRes = 2048
   var cascadeR: [Float] = [14, 56, 220, 800]
   var cascadeAt: [SIMD3<Float>?] = [nil, nil, nil, nil]
+  static let shRedo = ProcessInfo.processInfo.environment["CAU_SHREDO"] == "1"
+  var cascadeClamp: [Float] = [0.01, 0.01, 0.01, 0.01]   // 캐스케이드마다 하드웨어 기울기 치우침 상한 (깊이 단위)
   var cascadeSun: [SIMD3<Float>] = [.zero, .zero, .zero, .zero]
   var probeV: MTLTexture!, probeV2: MTLTexture!, probeV3: MTLTexture!, probeV4: MTLTexture!, probeV5: MTLTexture!, probeA: MTLTexture!, probeB: MTLTexture!
   var skyIrr: MTLTexture!, skyIrrPSO: MTLComputePipelineState!, skyIrrKey = ""
   var skyRad: MTLTexture!, skyRadPSO: MTLComputePipelineState!
-  var skyBuf: MTLBuffer!
+  var skyBuf: MTLBuffer!, skyMPSO: MTLComputePipelineState!
   var tabBuf: MTLBuffer!
   var lists: [MTLBuffer] = []; var listIdx = 0
   var scaler: MTLFXTemporalScaler?
@@ -367,6 +371,7 @@ final class RasterRenderer {
     shadowPSO = try device.makeRenderPipelineState(descriptor: sd)
     shadePSO = try device.makeComputePipelineState(function: lib.makeFunction(name: "rasterShade")!)
     skyPSO = try device.makeComputePipelineState(function: lib.makeFunction(name: "skySH")!)
+    skyMPSO = try device.makeComputePipelineState(function: lib.makeFunction(name: "skyAmbM")!)
     skyIrrPSO = try device.makeComputePipelineState(function: lib.makeFunction(name: "skyIrradiance")!)
     gtaoPSO = try device.makeComputePipelineState(function: lib.makeFunction(name: "gtao")!)
     let cd = MTLTextureDescriptor.textureCubeDescriptor(pixelFormat: .rgba16Float, size: 16, mipmapped: false); cd.usage = [.shaderRead, .shaderWrite]; cd.storageMode = .private
@@ -380,7 +385,7 @@ final class RasterRenderer {
     let td = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .depth32Float, width: shadowRes, height: shadowRes, mipmapped: false)
     td.textureType = .type2DArray; td.arrayLength = 4; td.usage = [.renderTarget, .shaderRead]; td.storageMode = .private
     shadowTex = device.makeTexture(descriptor: td)
-    skyBuf = device.makeBuffer(length: 11 * 16, options: .storageModePrivate)
+    skyBuf = device.makeBuffer(length: (11 + 36) * 16, options: .storageModePrivate)
     tabBuf = meta.tab.withUnsafeBytes { device.makeBuffer(bytes: $0.baseAddress!, length: max($0.count, 16), options: .storageModeShared)! }
     let cap = (r.world.instanceCount * 5 + 4096) * 4
     for _ in 0..<3 { lists.append(device.makeBuffer(length: cap, options: .storageModeShared)!) }
@@ -451,8 +456,8 @@ final class RasterRenderer {
     if let P = ProbeFile.load(root) {
       let nx = ProbeFile.nx, nz = ProbeFile.nz, nl = L.count
       probeV = tex3(.rgba8Unorm, nx, nz, nl); probeV2 = tex3(.rgba8Unorm, nx, nz, nl); probeV3 = tex3(.rgba8Unorm, nx, nz, nl); probeA = tex3(.rgba8Unorm, nx, nz, nl)
-      probeV4 = tex3(.rgba8Unorm, nx, nz, nl); probeV5 = tex3(.rg8Unorm, nx, nz, nl)
-      P.v5.withUnsafeBytes { probeV5.replace(region: MTLRegionMake3D(0, 0, 0, nx, nz, nl), mipmapLevel: 0, slice: 0, withBytes: $0.baseAddress!, bytesPerRow: nx * 2, bytesPerImage: nx * nz * 2) }
+      probeV4 = tex3(.rgba8Unorm, nx, nz, nl); probeV5 = tex3(.rgba8Unorm, nx, nz, nl)   // 12-05 CAUP5: rg = 아래 보는 가린 면 (+z -z), ba = 위 / 옆 잎 투과
+      P.v5.withUnsafeBytes { probeV5.replace(region: MTLRegionMake3D(0, 0, 0, nx, nz, nl), mipmapLevel: 0, slice: 0, withBytes: $0.baseAddress!, bytesPerRow: nx * 4, bytesPerImage: nx * nz * 4) }
       for (t, dd) in [(probeV!, P.v), (probeV2!, P.v2), (probeV3!, P.v3), (probeV4!, P.v4)] { dd.withUnsafeBytes { t.replace(region: MTLRegionMake3D(0, 0, 0, nx, nz, nl), mipmapLevel: 0, slice: 0, withBytes: $0.baseAddress!, bytesPerRow: nx * 4, bytesPerImage: nx * nz * 4) } }
       P.a.withUnsafeBytes { probeA.replace(region: MTLRegionMake3D(0, 0, 0, nx, nz, nl), mipmapLevel: 0, slice: 0, withBytes: $0.baseAddress!, bytesPerRow: nx * 4, bytesPerImage: nx * nz * 4) }
       let bd = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .r32Float, width: nx, height: nz, mipmapped: false); bd.usage = .shaderRead; bd.storageMode = .shared
@@ -591,6 +596,7 @@ final class RasterRenderer {
     // 그림자 캐스케이드: 해가 바뀌었거나 카메라가 반지름의 20 % 넘게 움직인 것만 (프레임마다 하나, 처음엔 다)
     let sunD = SIMD3(U.sunDir.x, U.sunDir.y, U.sunDir.z)
     var redo = [Int]()
+    if RasterRenderer.shRedo { for c in 0..<4 { cascadeAt[c] = nil } }   // 시험 CAU_SHREDO=1: 그림자 지도를 장마다 다시 그림 (비용 재기)
     for c in 0..<4 { if cascadeAt[c] == nil || simd_distance(cascadeSun[c], sunD) > 1e-4 || simd_distance(cascadeAt[c]!, cam.pos) > cascadeR[c] * 0.2 { redo.append(c) } }
     if cascadeAt.contains(where: { $0 != nil }) && redo.count > 1 && !redo.contains(where: { cascadeAt[$0] == nil || simd_distance(cascadeSun[$0], sunD) > 1e-4 }) { redo = [redo[0]] }
     var shadowBatches = [(Int, [Batch], simd_float4x4)]()
@@ -609,14 +615,14 @@ final class RasterRenderer {
       cull(planes: RasterRenderer.planes(vp), cam: cam.pos, pixAngle: pixAngle, ortho: texel, list: lp, off: &off, lodBias: 0, cullScale: 1, shadowC: c, out: &sb)
       shadowBatches.append((c, sb, vp))
       cascadeAt[c] = cam.pos; cascadeSun[c] = sunD
-      setCascade(c, vp, SIMD4(texel, 0.15 / (f - n) + texel * 0.5 / (f - n), 1, R))
+      setCascade(c, vp, SIMD4(texel, RS.tune3.z / (f - n) + texel * 0.5 / (f - n), 1, R)); cascadeClamp[c] = RS.tune3.w * texel / (f - n)
     }
     cullMs = Date().timeIntervalSince(tc0) * 1000
     // 그림자 지도
     for (c, sb, vp) in shadowBatches {
       let rp = MTLRenderPassDescriptor(); rp.depthAttachment.texture = shadowTex; rp.depthAttachment.slice = c; rp.depthAttachment.loadAction = .clear; rp.depthAttachment.clearDepth = 1; rp.depthAttachment.storeAction = .store
       let e = cb.makeRenderCommandEncoder(descriptor: rp)!
-      e.setRenderPipelineState(shadowPSO); e.setDepthStencilState(dsShadow); e.setCullMode(.none); e.setDepthBias(1, slopeScale: 2, clamp: 0.01)
+      e.setRenderPipelineState(shadowPSO); e.setDepthStencilState(dsShadow); e.setCullMode(.none); e.setDepthBias(1, slopeScale: 2, clamp: cascadeClamp[c])
       e.setVertexBuffer(r.world.posBuf, offset: 0, index: 0); e.setVertexBuffer(r.world.xfBuf, offset: 0, index: 1); e.setVertexBuffer(list, offset: 0, index: 2)
       var V = vp; e.setVertexBytes(&V, length: 64, index: 3)
       stats.shadowTris = encodeDraws(e, sb, glass: false, frag: false)
@@ -666,6 +672,9 @@ final class RasterRenderer {
         e.dispatchThreads(MTLSize(width: 16, height: 16, depth: 6), threadsPerThreadgroup: MTLSize(width: 8, height: 8, depth: 1))
         e.setComputePipelineState(skyRadPSO); e.setTexture(skyRad, index: 0)
         e.dispatchThreads(MTLSize(width: 64, height: 64, depth: 6), threadsPerThreadgroup: MTLSize(width: 8, height: 8, depth: 1))
+        e.memoryBarrier(scope: .textures)
+        e.setComputePipelineState(skyMPSO); e.setBuffer(skyBuf, offset: 0, index: 1); e.setTexture(skyRad, index: 0)   // 방향 있는 하늘 가림 표 (12-05)
+        e.dispatchThreadgroups(MTLSize(width: 1, height: 1, depth: 1), threadsPerThreadgroup: MTLSize(width: 64, height: 1, depth: 1))
       }
       if RS.tune2.w > 0.5 {   // GTAO (깊이만 읽음)
         e.setComputePipelineState(gtaoPSO); e.setBytes(&Uc, length: MemoryLayout<Uniforms>.stride, index: 0); e.setBytes(&RS, length: MemoryLayout<RShade>.stride, index: 13)

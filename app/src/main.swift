@@ -97,6 +97,7 @@ if let s = arg("sat") { R.post.sat = Float(s)! }
 if let rr = R.raster {   // 래스터 시험 손잡이
   if let v = arg("rtune") { let f = v.split(separator: ",").map { Float($0)! }; for (i, x) in f.enumerated() where i < 4 { rr.RS.tune[i] = x } }
   if let v = arg("rtune2") { let f = v.split(separator: ",").map { Float($0)! }; for (i, x) in f.enumerated() where i < 4 { rr.RS.tune2[i] = x } }
+  if let v = arg("rtune3") { let f = v.split(separator: ",").map { Float($0)! }; for (i, x) in f.enumerated() where i < 4 { rr.RS.tune3[i] = x } }
   if let v = arg("lodk") { rr.lodK = Float(v)! }
   if let v = arg("impl") { rr.impL = Int(v)! }
 }
@@ -183,10 +184,10 @@ if mode == "bakeprobes" {
     i0 += chunk
   }
   var d = Data(count: 64)
-  let stamp = String(format: "CAUP4 %dx%dx%d inst %d vert %d %@", nx, nz, nl, world.instanceCount, world.posBuf.length / 12, ISO8601DateFormatter().string(from: Date()))
+  let stamp = String(format: "CAUP5 %dx%dx%d inst %d vert %d %@", nx, nz, nl, world.instanceCount, world.posBuf.length / 12, ISO8601DateFormatter().string(from: Date()))
   d.replaceSubrange(0..<min(64, stamp.utf8.count), with: Data(stamp.utf8.prefix(64)))
   base.withUnsafeBytes { d.append(contentsOf: $0) }
-  d.append(Data(bytes: vb.contents(), count: n * 4)); d.append(Data(bytes: vb2.contents(), count: n * 4)); d.append(Data(bytes: vb3.contents(), count: n * 4)); d.append(Data(bytes: vb4.contents(), count: n * 4)); var v5 = [UInt8](repeating: 0, count: n * 2); let p5 = vb5.contents().assumingMemoryBound(to: UInt8.self); for i in 0..<n { v5[i * 2] = p5[i * 4]; v5[i * 2 + 1] = p5[i * 4 + 1] }; d.append(contentsOf: v5); d.append(Data(bytes: ab.contents(), count: n * 4))
+  d.append(Data(bytes: vb.contents(), count: n * 4)); d.append(Data(bytes: vb2.contents(), count: n * 4)); d.append(Data(bytes: vb3.contents(), count: n * 4)); d.append(Data(bytes: vb4.contents(), count: n * 4)); d.append(Data(bytes: vb5.contents(), count: n * 4));   /* 12-05 CAUP5: zw = 잎 투과 */ d.append(Data(bytes: ab.contents(), count: n * 4))
   let comp = try (d as NSData).compressed(using: .lzfse) as Data
   let out = ProbeFile.path(root); try FileManager.default.createDirectory(at: out.deletingLastPathComponent(), withIntermediateDirectories: true); try comp.write(to: out)
   let A = ab.contents().assumingMemoryBound(to: UInt8.self); var valid = 0; for i in 0..<n where A[i * 4 + 3] > 127 { valid += 1 }
