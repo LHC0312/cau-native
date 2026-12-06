@@ -297,6 +297,22 @@ inline float sunShadow(constant RShade &R, depth2d_array<float> SM, float3 p, fl
   return 1;
 }
 
+// 12-06 화면 공간 해 그림자 (Bend Studio, SIGGRAPH 2023 의 단순판): 잎 화소에서 해 쪽으로 2 m 를 8 걸음, 깊이 버퍼에 앞에 있는 면 (두께 0.5 m 안) 이 있으면 그림자.
+//  중간~먼 수관은 그림자 지도 텍셀 (캐스케이드 1 = 5.5 cm, 2 = 21 cm) 이 잎보다 굵어 수관 속 잎이 해를 너무 받음 (연못 수관 선형 1.35 배)
+inline float leafSSS(constant RShade &R, depth2d<float, access::read> D, float3 p, float3 sunD, float dith) {
+  uint2 sz = uint2(D.get_width(), D.get_height());
+  float4 c0 = R.vpJ * float4(p, 1), cs = R.vpJ * float4(sunD, 0);
+  for (int k = 0; k < 8; k++) {
+    float t = (float(k) + dith) * 0.25f;
+    float4 c = c0 + cs * t; if (c.w <= 0.05f) break;
+    float2 uv = float2(c.x / c.w * 0.5f + 0.5f, 0.5f - c.y / c.w * 0.5f); if (any(uv < 0) || any(uv > 1)) break;
+    float sd = D.read(uint2(uv * float2(sz))); if (sd <= 0) continue;
+    float gap = c.w - R.projP.z / sd;   // 광선 점이 깊이 면보다 얼마나 뒤
+    if (gap > 0.02f + 0.004f * c.w && gap < 0.5f) return 0;
+  }
+  return 1;
+}
+
 // 그림자 한 탭 (둘레 해 받는 몫 어림용, 하드웨어 2x2 거르기만)
 inline float sunShadow1(constant RShade &R, depth2d_array<float> SM, float3 p) {
   constexpr sampler cs(coord::normalized, filter::linear, address::clamp_to_edge, compare_func::less_equal);
@@ -551,6 +567,7 @@ kernel void rasterShade(uint2 gid [[thread_position_in_grid]],
     if (sunD.y > -0.02f) {
       float3 nsh = dot(s.ng, sunD) > 0 ? s.ng : -s.ng;
       sh = sunShadow(R, shadowMap, s.p, nsh, sunD, dith * 6.2832f, (s.flags & F_LEAF) ? float3(R.tune3.x, 0.25f, R.tune3.y) : float3(1.5f, 0.5f, 1.0f)) * cloudShadow(U, s.p, sunD);
+      if ((s.flags & F_LEAF) && sh > 0.02f && !(pf & 1024u)) sh *= leafSSS(R, depthT, s.p + s.ng * 0.02f, sunD, dith);   // 12-06 잎 화면 공간 해 그림자 (시험 1024 = 끔)
       if (dbgm != 12u && dbgm != 13u && !((pf & 131072u) && dot(s.ng, sunD) < 0)) L += evalBRDF(s, lb, v, sunD) * sunE * sh;   /* 시험 131072: 해 투과 끔 */
     }
     // 하늘 / 되비침 (프로브 가림)
