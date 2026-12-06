@@ -412,7 +412,14 @@ final class RasterRenderer {
   // 면 갱신 간격 (장): HW RT 없는 칩 (M1 / M2) 은 2 (M1 310 유리 시점: 장마다 한 면이면 셰이딩 +2.65 ms, 그중 면 그리기가 약 2/3), 나머지 1
   static let reflEvery = max(1, Int(ProcessInfo.processInfo.environment["CAU_REFLEVERY"] ?? (MTLCreateSystemDefaultDevice()?.supportsFamily(.apple9) == true ? "1" : "2")) ?? 1)
   static let reflTracked = ProcessInfo.processInfo.environment["CAU_REFLTRACK"] == "1"   // 시험: 옛 (위험 추적)
-  static let reflN = Int(ProcessInfo.processInfo.environment["CAU_REFLN"] ?? "128") ?? 128
+  // 12-06 반사 계단 줄이기: 거리 쌍선형 (가장자리는 가까운 쪽), 색 조회를 화소 / 장마다 텍셀 안에서 흔듦 (MetalFX 가 모음). CAU_REFLBILIN=0 / CAU_REFLJIT=0 = 옛
+  static func reflConsts(_ fc: MTLFunctionConstantValues) {
+    let e = ProcessInfo.processInfo.environment
+    var b = e["CAU_REFLBILIN"] != "0", j = Float(e["CAU_REFLJIT"] ?? "1") ?? 1
+    fc.setConstantValue(&b, type: .bool, index: 2); fc.setConstantValue(&j, type: .float, index: 3)
+    var it = Int32(e["CAU_REFLITER"] ?? "12") ?? 12; fc.setConstantValue(&it, type: .int, index: 4)
+  }
+  static let reflN = Int(ProcessInfo.processInfo.environment["CAU_REFLN"] ?? "256") ?? 256   // 12-06: 128 -> 256 (유리 ꟻLIP 0.250 -> 0.248, M1 벽시계 / 메모리 같음)
   var reflCube: MTLTexture?, reflDist: MTLTexture!, reflFace: [MTLTexture] = [], reflDFace: [MTLTexture] = []
   var visF: MTLTexture!, gvisF: MTLTexture!, depthF: MTLTexture!, motF: MTLTexture!, auxF: MTLTexture!, aoF: MTLTexture!, reflDistPSO: MTLComputePipelineState!
   var shadePSOc: MTLComputePipelineState!, reflFence: MTLFence?
@@ -431,9 +438,9 @@ final class RasterRenderer {
     shadowPSO = try device.makeRenderPipelineState(descriptor: sd)
     do {   // 12-05 밤: 함수 상수로 측정 출력 코드를 평소엔 빼고 컴파일 (CAU_DBG 일 때만 넣음), CAU_NOGLASS=1 = 유리 / 물 층 뺀 시험
       let fc = MTLFunctionConstantValues(); var g = ProcessInfo.processInfo.environment["CAU_NOGLASS"] != "1"; var d = Renderer.dbg != 0 || ProcessInfo.processInfo.environment["CAU_DBGCODE"] == "1"
-      fc.setConstantValue(&g, type: .bool, index: 0); fc.setConstantValue(&d, type: .bool, index: 1)
+      fc.setConstantValue(&g, type: .bool, index: 0); fc.setConstantValue(&d, type: .bool, index: 1); RasterRenderer.reflConsts(fc)
       shadePSO = try device.makeComputePipelineState(function: try lib.makeFunction(name: "rasterShade", constantValues: fc))
-      glassPSO = try device.makeComputePipelineState(function: lib.makeFunction(name: "rasterGlass")!)
+      glassPSO = try device.makeComputePipelineState(function: try lib.makeFunction(name: "rasterGlass", constantValues: fc))
     }
     skyPSO = try device.makeComputePipelineState(function: lib.makeFunction(name: "skySH")!)
     skyMPSO = try device.makeComputePipelineState(function: lib.makeFunction(name: "skyAmbM")!)
@@ -533,7 +540,7 @@ final class RasterRenderer {
       rp.colorAttachments[0].texture = gvisF; rp.colorAttachments[0].loadAction = .clear; rp.colorAttachments[0].clearColor = MTLClearColor(red: 4294967295, green: 4294967295, blue: 0, alpha: 0); rp.colorAttachments[0].storeAction = .store
       cb.makeRenderCommandEncoder(descriptor: rp)!.endEncoding(); cb.commit(); cb.waitUntilCompleted()
     }
-    let fc = MTLFunctionConstantValues(); var g = false, d = false; fc.setConstantValue(&g, type: .bool, index: 0); fc.setConstantValue(&d, type: .bool, index: 1)
+    let fc = MTLFunctionConstantValues(); var g = false, d = false; fc.setConstantValue(&g, type: .bool, index: 0); fc.setConstantValue(&d, type: .bool, index: 1); RasterRenderer.reflConsts(fc)
     shadePSOc = try device.makeComputePipelineState(function: try r.lib.makeFunction(name: "rasterShade", constantValues: fc))
     reflFence = device.makeFence()
     reflCube = c

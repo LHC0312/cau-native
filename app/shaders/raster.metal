@@ -145,26 +145,45 @@ kernel void reflDistK(constant RShade &R [[buffer(13)]], depth2d<float, access::
   if (d > 0) { float2 uv = (float2(gid) + 0.5f) / float2(sz); dist = min(length(depthWorld(R, uv, d) - R.reflC.xyz), 60000.0f); }
   out.write(float4(dist), gid);
 }
-inline float4 reflCubeTrace(constant RShade &R, texturecube<float> C, texturecube<float> Dc, float3 p, float3 r, float rough) {
+constant bool kGlassLayer [[function_constant(0)]];   // 12-05 밤: 시험 / 나눔용 (유리 / 물 층 코드를 빼고 컴파일)
+constant bool kReflBilin0 [[function_constant(2)]];   // 12-06 반사 거리 쌍선형 (CAU_REFLBILIN=0 = 가장 가까운 텍셀)
+constant float kReflJit0 [[function_constant(3)]];  // 12-06 반사 색 조회 흔들기 세기 (텍셀, 0 = 끔)
+constant bool kReflBilin = is_function_constant_defined(kReflBilin0) ? kReflBilin0 : true;
+constant float kReflJit = is_function_constant_defined(kReflJit0) ? kReflJit0 : 1.0f;
+constant int kReflIter0 [[function_constant(4)]];
+constant int kReflIter = is_function_constant_defined(kReflIter0) ? kReflIter0 : 12;   // 12-06 할선 횟수 (CAU_REFLITER)
+// 거리 읽기: 이어진 면은 쌍선형 (가장 가까운 텍셀이면 맞은 거리가 계단으로 움직여 비친 건물 가장자리가 계단짐), 앞 / 뒤 경계 (네 텍셀 차가 큼) 는 섞지 않고 가까운 쪽
+inline float reflDistAt(texturecube<float> Dc, float3 d) {
+  constexpr sampler ls(filter::linear, address::clamp_to_edge); constexpr sampler ns(filter::nearest, address::clamp_to_edge);
+  if (!kReflBilin) return Dc.sample(ns, d).r;
+  float4 g = Dc.gather(ns, d); float mn = min(min(g.x, g.y), min(g.z, g.w)), mx = max(max(g.x, g.y), max(g.z, g.w));
+  return mx - mn > 0.08f * mn + 0.25f ? mn : Dc.sample(ls, d).r;
+}
+// jit: 화소 / 장마다 다른 -0.5~0.5 (텍셀 단위) -> 색 조회를 텍셀 안에서 흔들어 MetalFX 가 장 사이로 모아 128² 계단을 풀게 함
+inline float4 reflCubeTrace(constant RShade &R, texturecube<float> C, texturecube<float> Dc, float3 p, float3 r, float rough, float2 jit) {
   constexpr sampler ls(filter::linear, mip_filter::linear, address::clamp_to_edge);
-  constexpr sampler ns(filter::nearest);
   float3 c = R.reflC.xyz; float lod = clamp(rough * 14.0f, 0.0f, 6.0f);
+  float tx = 2.0f / float(C.get_width());   // 큐브 텍셀 각 (가운데)
+  auto jd = [&](float3 d) { float3 u, v; basis(normalize(d), u, v); return d + (u * jit.x + v * jit.y) * (tx * length(d)); };
   float tPrev = 0, fPrev = -1, tLast = 0;
   float t = 0.35f;
   for (int k = 0; k < 14; k++) {
-    float3 x = p + r * t, d = x - c; float l = length(d); float fv = l - Dc.sample(ns, d).r;
+    float3 x = p + r * t, d = x - c; float l = length(d); float fv = l - reflDistAt(Dc, d);
     if (fv > 0) {
-      if (fv < (t - tLast) + 0.5f) {   // 이번 걸음 안에서 면을 넘음 = 맞음 -> 할선 두 번 (더 크게 넘으면 큐브 가운데에서 보이는 앞 물체 뒤를 지나는 것)
+      if (fv < (t - tLast) + 0.5f) {   // 이번 걸음 안에서 면을 넘음 = 맞음 -> 할선으로 다듬음 (더 크게 넘으면 큐브 가운데에서 보이는 앞 물체 뒤를 지나는 것)
         float a = tPrev, b = t, fa = fPrev, fb = fv;
-        for (int j = 0; j < 2; j++) { float m = b - fb * (b - a) / (fb - fa); float3 dm = p + r * m - c; float fm = length(dm) - Dc.sample(ns, dm).r; if (fm > 0) { b = m; fb = fm; } else { a = m; fa = fm; } }
-        return float4(C.sample(ls, p + r * b - c, level(lod)).rgb, 1);
+        // 할선 (Illinois: 한쪽만 계속 바뀌면 다른 쪽 값을 반으로) 12 번 (유리 영역 ꟻLIP 2 번 0.263, 6 번 0.259, 12 번 0.250). 두 번이면 걸음 칸 (최대 0.6 t) 안에서 덜 수렴해 유리판마다 비친 높이가 어긋났음
+        int side = 0;
+        for (int j = 0; j < kReflIter; j++) { float m = b - fb * (b - a) / (fb - fa); float3 dm = p + r * m - c; float fm = length(dm) - reflDistAt(Dc, dm);
+          if (fm > 0) { b = m; fb = fm; if (side == 1) fa *= 0.5f; side = 1; } else { a = m; fa = fm; if (side == -1) fb *= 0.5f; side = -1; } }
+        return float4(C.sample(ls, jd(p + r * b - c), level(lod)).rgb, 1);
       }
     } else { tPrev = t; fPrev = fv; }
     tLast = t; t *= 1.6f;
   }
   // 못 맞힘: 끝점 (약 160 m) 방향을 큐브 가운데에서 봐도 멀리 트였으면 그 색 (하늘 / 먼 것), 앞 물체에 가렸으면 큐브에 없는 정보 -> 쓰지 않음 (하늘 큐브 / SSR 그대로)
   float3 de = p + r * tLast - c; float le = length(de);
-  if (Dc.sample(ns, de).r > 0.6f * le) return float4(C.sample(ls, de, level(lod)).rgb, 1);
+  if (reflDistAt(Dc, de) > 0.6f * le) return float4(C.sample(ls, jd(de), level(lod)).rgb, 1);
   return 0;
 }
 
@@ -476,7 +495,7 @@ kernel void impBake(uint2 gid [[thread_position_in_grid]], constant Uniforms &U 
   outN.write(float4(n * 0.5f + 0.5f, (s.flags & F_LEAF) ? 1.0f : 0.0f), gid, slot);
 }
 
-constant bool kGlassLayer [[function_constant(0)]];   // 12-05 밤: 시험 / 나눔용 (유리 / 물 층 코드를 빼고 컴파일)
+   // 12-05 밤: 시험 / 나눔용 (유리 / 물 층 코드를 빼고 컴파일)
 constant bool kDebugOut [[function_constant(1)]];   // 측정 출력 (CAU_DBG) 코드
 kernel void rasterShade(uint2 gid [[thread_position_in_grid]],
                         constant Uniforms &U [[buffer(0)]],
@@ -648,7 +667,7 @@ kernel void rasterShade(uint2 gid [[thread_position_in_grid]],
       float wS = saturate((0.35f - s.rough) / 0.15f);
       if (R.reflC.w > 0.5f && s.rough < 0.35f && luminance(spec) * wS > 0.02f) {   // 12-06 반사 큐브 (SSR 이 못 맞힌 곳 = 화면 밖). 가림은 큐브 안 실제 형상이 맡고 GTAO 몫만 곱함. CAU_REFLN=0 = 끔
         float soA = saturate(pow(NoV + ao, exp2(-16.0f * s.rough - 1.0f)) - 1 + ao);
-        float4 rc = reflCubeTrace(R, reflCube, reflDist, s.p + s.ng * 0.02f, r, s.rough); Ls = mix(Ls, rc.rgb * soA, wS * rc.a);
+        float4 rc = reflCubeTrace(R, reflCube, reflDist, s.p + s.ng * 0.02f, r, s.rough, (float2(float((hh >> 10) & 1023u), float((hh >> 20) & 1023u)) / 1023.0f - 0.5f) * kReflJit); Ls = mix(Ls, rc.rgb * soA, wS * rc.a);
       }
       if (s.rough < 0.35f && (luminance(spec) * wS > 0.02f || ((U.flags >> 8) & 128u))) { float4 sr = ssrTrace(R, U, depthT, prevC, s.p + s.ng * 0.02f, r, dith); Ls = mix(Ls, sr.rgb, sr.a * wS); }   // 매끈한 면: 화면 공간 반사. 12-05 밤: 반사 몫 (정반사 알베도 x 섞는 몫) 이 2 % 밑이면 안 쏨 (M1 SSR 4.1 ms 의 대부분이 거의 안 보이는 화소). 시험 128 = 다 쏨
       if (!(pf & 16384u)) L += spec * Ls;
@@ -735,7 +754,7 @@ kernel void rasterGlass(uint2 gid [[thread_position_in_grid]],
   float so = gp.w > 0 ? mix(1.0f, saturate(visCos(gp, r) / max((1 + r.y) * 0.5f, 0.05f)), R.tune2.x) : 1.0f;
   constexpr sampler cs3(filter::linear);
   float3 Lr = r.y > 0 ? mix(occE / PI, skyRad.sample(cs3, rr).rgb, so) : occE / PI;
-  if (R.reflC.w > 0.5f) { float4 rc = reflCubeTrace(R, reflCube, reflDist, gs.p + gs.ng * 0.02f, r, gs.rough); Lr = mix(Lr, rc.rgb, rc.a); }   // 12-06 반사 큐브 (CAU_REFLN=0 = 끔)
+  if (R.reflC.w > 0.5f) { float4 rc = reflCubeTrace(R, reflCube, reflDist, gs.p + gs.ng * 0.02f, r, gs.rough, (float2(float((hh >> 10) & 1023u), float((hh >> 20) & 1023u)) / 1023.0f - 0.5f) * kReflJit); Lr = mix(Lr, rc.rgb, rc.a); }   // 12-06 반사 큐브 (CAU_REFLN=0 = 끔)
   float RfE = (gs.flags & F_WATER) ? F_Dielectric(c, 1.0f / 1.333f) : 1.0f;   // 물은 반사 몫 (프레넬) 이 2 % 밑이면 SSR 안 쏨. 시험 128 = 다 쏨
   float4 sr = (RfE > 0.02f || ((U.flags >> 8) & 128u)) ? ssrTrace(R, U, depthT, prevC, gs.p + gs.ng * 0.02f, r, dith) : float4(0); Lr = mix(Lr, sr.rgb, sr.a);
   if (((U.flags >> 4) & 15u) == 10u) { color.write(float4(float3(sr.a, (gs.flags & F_WATER) ? 1.0f : 0.0f, F_Dielectric(c, 1.0f / 1.333f)) * 16, 1), gid); return; }   // 측정: SSR 맞음 / 물 / 프레넬
