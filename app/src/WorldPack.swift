@@ -38,7 +38,7 @@ enum WorldPack {
     add("v\(version) dens \(treeDensity)")
     let fm = FileManager.default
     let src = CG_ROOT + "/native/app/src"
-    let runtimeOnly: Set<String> = ["Raster.swift", "Renderer.swift", "Game.swift", "Menu.swift", "Update.swift", "Textures.swift", "WorldPack.swift"]
+    let runtimeOnly: Set<String> = ["Raster.swift", "Renderer.swift", "Game.swift", "Menu.swift", "Update.swift", "Textures.swift", "WorldPack.swift", "Occlusion.swift"]
     for f in ((try? fm.contentsOfDirectory(atPath: src)) ?? []).sorted() where f.hasSuffix(".swift") && !runtimeOnly.contains(f) {
       add(f); if let d = fm.contents(atPath: src + "/" + f) { h.update(data: d) } }
     // 입력 자료 (docs/inputs.md). 실행 때만 쓰는 것 (질감, 프로브, 구운 팩) 은 뺌

@@ -25,6 +25,28 @@ final class RObj {
   var maxShadowC = 3               // 이 캐스케이드까지만 그림자를 드리움 (잔디 0, 관목 / 화단 1)
   var impInst = -1, impSlot = -1   // 12-05 나무 임포스터: 굽기용 단위 행렬 인스턴스, 지도 칸
   var protoC = SIMD3<Float>(0, 0, 0), protoR: Float = 1
+  // 12-06 무리: 인스턴스가 많은 물체를 16 m 칸으로 묶음. 무리 구가 시야 밖 / 너무 작음 / 가려짐이면 안 인스턴스를 하나씩 보지 않고 건너뜀 (M1 CPU 자르기)
+  var clOrder: [Int32] = [], clStart: [Int32] = [], clSph: [SIMD4<Float>] = [], clMaxR: [Float] = [], clOf: [Int32] = []
+  func buildClusters(cell: Float = 16) {
+    clOrder = []; clStart = []; clSph = []; clMaxR = []; clOf = []
+    guard count >= 32 else { return }
+    var cells: [SIMD2<Int32>: [Int32]] = [:]
+    for i in 0..<count { let s = sph[i]; cells[SIMD2(Int32((s.x / cell).rounded(.down)), Int32((s.z / cell).rounded(.down))), default: []].append(Int32(i)) }
+    clOf = [Int32](repeating: 0, count: count)
+    for key in cells.keys.sorted(by: { ($0.x, $0.y) < ($1.x, $1.y) }) {
+      let m = cells[key]!, ci = Int32(clSph.count); clStart.append(Int32(clOrder.count)); for i in m { clOf[Int(i)] = ci }; clOrder += m; clSph.append(.zero); clMaxR.append(0)
+    }
+    clStart.append(Int32(clOrder.count))
+    for c in 0..<clSph.count { refitCluster(c) }
+  }
+  func refitCluster(_ c: Int) {   // 움직인 인스턴스 (World.setTransform) 뒤에도 부름
+    let a = Int(clStart[c]), b = Int(clStart[c + 1])
+    var lo = SIMD3<Float>(repeating: .greatestFiniteMagnitude), hi = -lo, mr: Float = 0
+    for j in a..<b { let s = sph[Int(clOrder[j])], p = SIMD3(s.x, s.y, s.z); lo = simd_min(lo, p - s.w); hi = simd_max(hi, p + s.w); mr = max(mr, s.w) }
+    let ctr = (lo + hi) / 2; var r: Float = 0
+    for j in a..<b { let s = sph[Int(clOrder[j])]; r = max(r, simd_length(SIMD3(s.x, s.y, s.z) - ctr) + s.w) }
+    clSph[c] = SIMD4(ctr, r); clMaxR[c] = mr
+  }
 }
 
 // 세계 짓기 단계 (World.upload 가 부름)
@@ -101,6 +123,7 @@ final class RasterMeta {
           r.sph.append(SIMD4(w.x, w.y, w.z, rad * s)); r.scale.append(s)
         }
         nInst += r.count
+        r.buildClusters()
       }
       objs.append(r)
     }
@@ -394,7 +417,8 @@ final class RasterRenderer {
   var cascadeClamp: [Float] = [0.01, 0.01, 0.01, 0.01]   // 캐스케이드마다 하드웨어 기울기 치우침 상한 (깊이 단위)
   var cascadeSun: [SIMD3<Float>] = [.zero, .zero, .zero, .zero]
   var probeK1: MTLTexture!, probeK2: MTLTexture!
-  var glassPSO: MTLComputePipelineState!, auxTex: MTLTexture!   // 12-05 밤: 유리 / 물 층 따로 (rasterGlass)
+  var glassPSO: MTLComputePipelineState!, auxTex: MTLTexture!
+  let coverage = CoverageBuffer(); var covPSO: MTLComputePipelineState!   // 12-06 가려짐 자르기 (Occlusion.swift)   // 12-05 밤: 유리 / 물 층 따로 (rasterGlass)
   var probeV: MTLTexture!, probeV2: MTLTexture!, probeV3: MTLTexture!, probeV4: MTLTexture!, probeV5: MTLTexture!, probeA: MTLTexture!, probeB: MTLTexture!
   var skyIrr: MTLTexture!, skyIrrPSO: MTLComputePipelineState!, skyIrrKey = ""
   var skyRad: MTLTexture!, skyRadPSO: MTLComputePipelineState!
@@ -421,6 +445,7 @@ final class RasterRenderer {
       fc.setConstantValue(&g, type: .bool, index: 0); fc.setConstantValue(&d, type: .bool, index: 1)
       shadePSO = try device.makeComputePipelineState(function: try lib.makeFunction(name: "rasterShade", constantValues: fc))
       glassPSO = try device.makeComputePipelineState(function: lib.makeFunction(name: "rasterGlass")!)
+      covPSO = try device.makeComputePipelineState(function: lib.makeFunction(name: "coverageReduce")!)
     }
     skyPSO = try device.makeComputePipelineState(function: lib.makeFunction(name: "skySH")!)
     skyMPSO = try device.makeComputePipelineState(function: lib.makeFunction(name: "skyAmbM")!)
@@ -546,6 +571,7 @@ final class RasterRenderer {
     vis = tex(.rg32Uint, [.renderTarget, .shaderRead]); gvis = tex(.rg32Uint, [.renderTarget, .shaderRead]); depthG = tex(.depth32Float, [.renderTarget, .shaderRead])
     prevColor = tex(.rgba16Float, [.shaderRead])
     auxTex = tex(.rg16Float, [.shaderRead, .shaderWrite])   // 물속 길 / 깊이 (rasterShade -> rasterGlass)
+    coverage.resize(device: device, render: rs)
     do { let full = ProcessInfo.processInfo.environment["CAU_AOFULL"] == "1"; let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .r16Float, width: full ? rs.x : (rs.x + 1) / 2, height: full ? rs.y : (rs.y + 1) / 2, mipmapped: false); d.usage = [.shaderRead, .shaderWrite]; d.storageMode = .private; aoTex = device.makeTexture(descriptor: d) }   // 12-05 밤: GTAO 반 해상도 (CAU_AOFULL=1 = 화면 해상도)
     scaler = nil
     if MTLFXTemporalScalerDescriptor.supportsDevice(device) {
@@ -574,7 +600,7 @@ final class RasterRenderer {
   static let rstat = ProcessInfo.processInfo.environment["CAU_RSTAT"] == "1"
   // 자르기 + LOD -> 그릴 묶음 (목록 버퍼 off 부터 씀). lodBias: 그림자 먼 캐스케이드는 거칠게
   // ortho > 0: 그림자 (정사영) 텍셀 크기 m -> 화소 발자국이 거리와 무관
-  func cull(planes pl: [SIMD4<Float>], cam: SIMD3<Float>, pixAngle: Float, ortho: Float = 0, list: UnsafeMutablePointer<UInt32>, off: inout Int, lodBias: Int, cullScale: Float, shadowC: Int = -1, out: inout [Batch]) {
+  func cull(planes pl: [SIMD4<Float>], cam: SIMD3<Float>, pixAngle: Float, ortho: Float = 0, list: UnsafeMutablePointer<UInt32>, off: inout Int, lodBias: Int, cullScale: Float, shadowC: Int = -1, occ: CoverageBuffer? = nil, out: inout [Batch]) {
     @inline(__always) func sphereIn(_ s: SIMD4<Float>) -> Bool { for p in pl { if p.x * s.x + p.y * s.y + p.z * s.z + p.w < -s.w { return false } }; return true }
     @inline(__always) func boxIn(_ lo: SIMD3<Float>, _ hi: SIMD3<Float>) -> Bool {
       for p in pl { let q = SIMD3(p.x >= 0 ? hi.x : lo.x, p.y >= 0 ? hi.y : lo.y, p.z >= 0 ? hi.z : lo.z); if p.x * q.x + p.y * q.y + p.z * q.z + p.w < 0 { return false } }; return true }
@@ -583,7 +609,7 @@ final class RasterRenderer {
       if shadowC >= 0 && o.maxShadowC < shadowC { continue }
       if !o.chunks.isEmpty {
         var ds = [RDraw]()
-        for c in o.chunks where boxIn(c.lo, c.hi) { ds += c.draws }
+        for c in o.chunks where boxIn(c.lo, c.hi) { if let oc = occ { let cc = (c.lo + c.hi) * 0.5; if oc.occluded(SIMD4(cc, simd_length(c.hi - c.lo) * 0.5)) { continue } }; ds += c.draws }
         if !ds.isEmpty { list[off] = UInt32(o.first); out.append(Batch(draws: ds, n: 1, off: off, o: oi)); off += 1 }
         continue
       }
@@ -591,16 +617,25 @@ final class RasterRenderer {
       for k in 0..<tmp.count { tmp[k].removeAll(keepingCapacity: true) }
       let nl = o.lods.count
       o.sph.withUnsafeBufferPointer { S in o.scale.withUnsafeBufferPointer { SC in
-        for i in 0..<o.count {
-          let s = S[i]; if !sphereIn(s) { continue }
+        func inst(_ i: Int) {
+          let s = S[i]; if !sphereIn(s) { return }
           let d = max(length(SIMD3(s.x, s.y, s.z) - cam), 0.1), fp = ortho > 0 ? max(ortho, d * pixAngle) : d * pixAngle
-          if s.w / fp < o.cullPx * cullScale { continue }
+          if s.w / fp < o.cullPx * cullScale { return }
+          if let oc = occ, oc.occluded(s) { return }   // 12-06 가려짐 자르기
           var L = 0
-          if o.leafSize > 0 && nl > 1 { let K = o.maxL < 99 ? 1.0 : lodK; let leafPx = o.leafSize * SC[i] / fp; L = leafPx >= K ? 0 : Int(log2(K / max(leafPx, 1e-6)).rounded(.up)); if L > o.maxL { continue }; L = min(nl - 1, L) }   // 풀잎은 폭 1 화소 기준 (12-05: 4 화소면 몇 m 밖 잔디가 사라져 바닥이 밋밋)
+          if o.leafSize > 0 && nl > 1 { let K = o.maxL < 99 ? 1.0 : lodK; let leafPx = o.leafSize * SC[i] / fp; L = leafPx >= K ? 0 : Int(log2(K / max(leafPx, 1e-6)).rounded(.up)); if L > o.maxL { return }; L = min(nl - 1, L) }   // 풀잎은 폭 1 화소 기준 (12-05: 4 화소면 몇 m 밖 잔디가 사라져 바닥이 밋밋)
           L = min(nl - 1, L + lodBias)
-          if o.impSlot >= 0 && L >= impL && s.w / fp < impPx { tImp.append(UInt32(o.first + i)); continue }   // 화면 반지름이 칸 해상도 (64 텍셀 / 지름) 보다 작을 때만: 크게 보이면 모자이크
+          if o.impSlot >= 0 && L >= impL && s.w / fp < impPx { tImp.append(UInt32(o.first + i)); return }   // 화면 반지름이 칸 해상도 (64 텍셀 / 지름) 보다 작을 때만: 크게 보이면 모자이크
           tmp[L].append(UInt32(o.first + i))
         }
+        if o.clSph.isEmpty { for i in 0..<o.count { inst(i) } }
+        else { for c in 0..<o.clSph.count {   // 무리 먼저 (시야 / 가장 큰 인스턴스의 가장 가까운 화면 크기 / 가려짐)
+          let cs = o.clSph[c]; if !sphereIn(cs) { continue }
+          let dn = max(length(SIMD3(cs.x, cs.y, cs.z) - cam) - cs.w, 0.1), fpn = ortho > 0 ? max(ortho, dn * pixAngle) : dn * pixAngle
+          if o.clMaxR[c] / fpn < o.cullPx * cullScale { continue }
+          if let oc = occ, oc.occluded(cs) { continue }
+          for j in Int(o.clStart[c])..<Int(o.clStart[c + 1]) { inst(Int(o.clOrder[j])) }
+        } }
       } }
       for L in 0..<nl where !tmp[L].isEmpty {
         let n = tmp[L].count
@@ -640,6 +675,7 @@ final class RasterRenderer {
     return tris
   }
 
+  var occStats = (tested: 0, culled: 0)
   var perfX: UInt32 = 0   // 시험 깃발 (rtcap --rcfg 로 실행 중 바꿈)
   var profT = [Double](repeating: 0, count: 4)   // --prof 1: 그림자, 가시성, 셰이딩, 확대 (ms)
   func encode(_ cb0: MTLCommandBuffer, view: simd_float4x4, proj: simd_float4x4, cam: Camera) {
@@ -657,7 +693,9 @@ final class RasterRenderer {
     RS.vpJ = vpJ; RS.invVpJ = vpJ.inverse; RS.view = view; RS.projP = SIMD4(proj.columns.0.x, proj.columns.1.y, 0.05, RS.projP.w)
     let pixAngle = 2 * tan(cam.fovY / 2) / Float(r.renderSize.y)
     var batches = [Batch]()
-    cull(planes: RasterRenderer.planes(proj * view), cam: cam.pos, pixAngle: pixAngle, list: lp, off: &off, lodBias: 0, cullScale: 1, out: &batches)
+    coverage.prepare(view: view, proj: proj, near: 0.05)
+    cull(planes: RasterRenderer.planes(proj * view), cam: cam.pos, pixAngle: pixAngle, list: lp, off: &off, lodBias: 0, cullScale: 1, occ: coverage.valid ? coverage : nil, out: &batches)
+    occStats = coverage.stats
     if RasterRenderer.rstat && r.frame % 30 == 0 {   // 측정: 물체별 삼각형 (LOD 단계별 인스턴스 수)
       var by = [Int: (t: Int, n: [Int])]()
       for b in batches { var e = by[b.o] ?? (0, [0, 0, 0, 0, 0]); e.t += b.draws.reduce(0) { $0 + $1.triCount } * b.n; e.n[min(b.lod, 4)] += b.n; by[b.o] = e }
@@ -748,6 +786,13 @@ final class RasterRenderer {
       }
       e.setComputePipelineState(apPSO); e.setBytes(&Uc, length: MemoryLayout<Uniforms>.stride, index: 0); e.setTexture(r.transLUT, index: 0); e.setTexture(r.msLUT, index: 1); e.setTexture(apIns, index: 2); e.setTexture(apTr, index: 3)
       e.dispatchThreads(MTLSize(width: 32, height: 32, depth: 32), threadsPerThreadgroup: MTLSize(width: 8, height: 8, depth: 1))   // 대기 원근 LUT (장마다: 보는 방향 따라 칸이 바뀜)
+      if coverage.on && coverage.w > 0 {   // 가려짐 자르기: 이 장 깊이를 칸마다 가장 먼 값으로 (다음 장 CPU 가 읽음)
+        let (cbuf, ci) = coverage.beginWrite(vp: vpJ, frame: Int(r.frame))
+        var dim = SIMD2<UInt32>(UInt32(coverage.w), UInt32(coverage.h))
+        e.setComputePipelineState(covPSO); e.setTexture(r.depth, index: 0); e.setBuffer(cbuf, offset: 0, index: 0); e.setBytes(&dim, length: 8, index: 1)
+        e.dispatchThreads(MTLSize(width: coverage.w, height: coverage.h, depth: 1), threadsPerThreadgroup: MTLSize(width: 8, height: 8, depth: 1))
+        let cov = coverage; cb.addCompletedHandler { _ in cov.markReady(ci) }
+      }
       if RS.tune2.w > 0.5 {   // GTAO (깊이만 읽음)
         e.setComputePipelineState(gtaoPSO); e.setBytes(&Uc, length: MemoryLayout<Uniforms>.stride, index: 0); e.setBytes(&RS, length: MemoryLayout<RShade>.stride, index: 13)
         e.setTexture(r.depth, index: 0); e.setTexture(aoTex, index: 1)

@@ -24,6 +24,7 @@ extension World {
       let w = M * SIMD4(o.protoC, 1)
       let s = max(length(SIMD3(c.0.x, c.0.y, c.0.z)), max(length(SIMD3(c.1.x, c.1.y, c.1.z)), length(SIMD3(c.2.x, c.2.y, c.2.z))))
       o.sph[k] = SIMD4(w.x, w.y, w.z, o.protoR * s); if k < o.scale.count { o.scale[k] = s }
+      if k < o.clOf.count { o.refitCluster(Int(o.clOf[k])) }   // 12-06 무리 구
     }
     dynamicDirty = true
   }

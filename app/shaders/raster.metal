@@ -717,3 +717,11 @@ kernel void rasterGlass(uint2 gid [[thread_position_in_grid]],
   L = min(L, float3(64.0f)); if (any(isnan(L)) || any(isinf(L))) L = 0;
   color.write(float4(L, 1), gid);
 }
+
+// 12-06 가려짐 자르기 (Occlusion.swift): 깊이 (역 Z) 를 8x8 칸마다 가장 먼 값 (최솟값) 으로 줄여 공유 버퍼에. 하늘 = 0
+kernel void coverageReduce(depth2d<float, access::read> D [[texture(0)]], device float *out [[buffer(0)]], constant uint2 &dim [[buffer(1)]], uint2 g [[thread_position_in_grid]]) {
+  if (g.x >= dim.x || g.y >= dim.y) return;
+  uint W = D.get_width(), H = D.get_height(); float m = 1e30f;
+  for (uint y = g.y * 8; y < min(g.y * 8 + 8, H); y++) for (uint x = g.x * 8; x < min(g.x * 8 + 8, W); x++) m = min(m, D.read(uint2(x, y)));
+  out[g.y * dim.x + g.x] = m > 1e29f ? 0.0f : m;
+}

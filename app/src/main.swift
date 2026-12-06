@@ -117,7 +117,7 @@ if mode == "ids" {   // 12-06: cau ids --at x,z [--r 3] -> 그 둘레 인스턴�
 }
 log("세계: " + world.stats); log(world.upTimes); log("GPU MB 갈래: " + world.memInfo)
 if Double(world.gpuBytes) > 0.75 * Double(device.recommendedMaxWorkingSetSize) { log(String(format: "경고: 세계 GPU %.1f GB 가 이 기기 GPU 메모리 한도 %.1f GB 의 75 %% 를 넘음 (렌더 실패 / 흰 화면 위험)", Double(world.gpuBytes) / 1e9, Double(device.recommendedMaxWorkingSetSize) / 1e9)) }
-let R = try Renderer(device: device, queue: queue, world: world, shaderDir: root.appendingPathComponent("app/shaders"))
+let R = try Renderer(device: device, queue: queue, world: world, shaderDir: ProcessInfo.processInfo.environment["CAU_SHADERDIR"].map { URL(fileURLWithPath: $0) } ?? root.appendingPathComponent("app/shaders"))   // 12-06 측정: CAU_SHADERDIR = 다른 셰이더 폴더 (같은 번들로 옛 / 새 셰이더 짝 재기)
 R.texLib = texLib
 if !Lamps.gpu.isEmpty { R.lampBuf = Lamps.gpu.withUnsafeBytes { device.makeBuffer(bytes: $0.baseAddress!, length: $0.count, options: .storageModeShared) }; R.lampCount = Lamps.gpu.count }
 if let n = arg("night") { R.forceNight = Int(n)! }
@@ -300,12 +300,12 @@ if mode == "rtcap" {
   if let cf = arg("rcfg"), let rr = R.raster {   // 12-04 래스터 갈래 비용: 깃발 묶음마다 --frames 장씩 나눠 잼 (세계 한 번 짓기). 예: --rcfg 0,256,512,2048+4096,t0 (t0 = SSR / GTAO 끔)
     R.profSplit = true
     for c in cf.split(separator: ",") {
-      let parts = c.split(separator: "+"); rr.perfX = 0; rr.RS.tune2.z = 1; rr.RS.tune2.w = 1; cam = initialCamera()   // 묶음마다 같은 시점 줄
-      for p in parts { if p == "t0" { rr.RS.tune2.z = 0; rr.RS.tune2.w = 0 } else if p == "ssr0" { rr.RS.tune2.z = 0 } else if p == "ao0" { rr.RS.tune2.w = 0 } else if let v = UInt32(p) { rr.perfX |= v } }
-      var q = [[Double]]()
-      for i in 0..<n { cam.yaw += yr / 60; let cb = queue.makeCommandBuffer()!; R.encodeFrame(cb, cam: cam, accumulate: false); R.encodePresent(cb, src: R.displaySource, dst: ldr); cb.commit(); cb.waitUntilCompleted(); if i >= 8 { var t = rr.profT; t[3] += (cb.gpuEndTime - cb.gpuStartTime) * 1000; q.append(t) } }
+      let parts = c.split(separator: "+"); rr.perfX = 0; rr.RS.tune2.z = 1; rr.RS.tune2.w = 1; rr.coverage.on = CoverageBuffer.enabled; cam = initialCamera()   // 묶음마다 같은 시점 줄
+      for p in parts { if p == "occ0" { rr.coverage.on = false } else if p == "t0" { rr.RS.tune2.z = 0; rr.RS.tune2.w = 0 } else if p == "ssr0" { rr.RS.tune2.z = 0 } else if p == "ao0" { rr.RS.tune2.w = 0 } else if let v = UInt32(p) { rr.perfX |= v } }
+      var q = [[Double]](), cm = [Double]()
+      for i in 0..<n { cam.yaw += yr / 60; let cb = queue.makeCommandBuffer()!; R.encodeFrame(cb, cam: cam, accumulate: false); R.encodePresent(cb, src: R.displaySource, dst: ldr); cb.commit(); cb.waitUntilCompleted(); if i >= 8 { var t = rr.profT; t[3] += (cb.gpuEndTime - cb.gpuStartTime) * 1000; q.append(t); cm.append(rr.cullMs) } }
       let k = q.count / 2; func md(_ j: Int) -> Double { q.map { $0[j] }.sorted()[k] }
-      log(String(format: "래스터 갈래 [%@]: 가시성 %.2f, 셰이딩 %.2f, 확대 + 출력 %.2f ms", String(c), md(1), md(2), md(3)))
+      log(String(format: "래스터 갈래 [%@]: 가시성 %.2f, 셰이딩 %.2f, 확대 + 출력 %.2f ms, 삼각형 %d, CPU 자르기 %.2f ms", String(c), md(1), md(2), md(3), rr.stats.tris, cm.sorted()[cm.count / 2]))
     }
     exit(0)
   }
@@ -342,7 +342,7 @@ if mode == "rtcap" {
   if R.profSplit && R.raster == nil { log(String(format: "나눠 잼 (가운데): 캐시 정리 + 갱신 %.2f ms, 경로 추적 %.2f ms, 노이즈 제거 + 출력 %.2f ms", pc[pc.count / 2] * 1000, pt[pt.count / 2] * 1000, gt[gt.count / 2] * 1000)) }
   if R.profSplit, let rr = R.raster { let k = rp.count / 2; log(String(format: "래스터 나눠 잼 (가운데): 그림자 %.2f, 가시성 %.2f, 셰이딩 (+GTAO / SSR) %.2f, 확대 + 출력 %.2f ms", rp.map { $0[0] }.sorted()[k], rp.map { $0[1] }.sorted()[k], rp.map { $0[2] }.sorted()[k], rp.map { $0[3] }.sorted()[k])); _ = rr }
   log(String(format: "실시간 %dx%d -> 출력 %dx%d, GPU 가운데 %.2f ms (p90 %.2f), %d 장, 회전 %.1f 도/초", rs.x, rs.y, out.x, out.y, gt[gt.count / 2] * 1000, gt[gt.count * 9 / 10] * 1000, n, yr * 180 / .pi))
-  if let rr = R.raster { log(String(format: "래스터: 삼각형 %d, 그리기 %d, 인스턴스 목록 %d, 그림자 삼각형 (마지막 다시 그림) %d, CPU 자르기 %.2f ms", rr.stats.tris, rr.stats.draws, rr.stats.inst, rr.stats.shadowTris, rr.cullMs)) }
+  if let rr = R.raster { log(String(format: "래스터: 삼각형 %d, 그리기 %d, 인스턴스 목록 %d, 그림자 삼각형 (마지막 다시 그림) %d, CPU 자르기 %.2f ms", rr.stats.tris, rr.stats.draws, rr.stats.inst, rr.stats.shadowTris, rr.cullMs)); log(String(format: "가려짐 자르기: 시험 %d, 자름 %d, 다시 투영 + 피라미드 %.2f ms, 칸 %dx%d (CAU_OCC=0 끔)", rr.occStats.tested, rr.occStats.culled, rr.coverage.prepMs, rr.coverage.w, rr.coverage.h)) }
   exit(0)
 }
 if mode == "survey" {
