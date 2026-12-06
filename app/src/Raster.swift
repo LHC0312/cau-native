@@ -104,6 +104,7 @@ final class RasterMeta {
       }
       objs.append(r)
     }
+    if ProcessInfo.processInfo.environment["CAU_RSTAT"] == "1" { for r in objs where r.veg && !r.lods.isEmpty { log(String(format: "LOD %@: 인스턴스 %d, 잎 %.3f m, 반지름 %.2f m, 단계 삼각형 %@", r.name, r.count, r.leafSize, r.protoR, r.lodTris.map(String.init).joined(separator: "/"))) } }
     info += String(format: ", 그릴 물체 %d (한 덩이 칸 %d, 인스턴스 %d), 표 %d", objs.count, nChunk, nInst, tab.count)
     log("래스터 그리기 짜임" + info)
   }
@@ -111,6 +112,9 @@ final class RasterMeta {
 
 enum RasterPrep {
   static func isBlade(_ n: String) -> Bool { n.hasPrefix("lawn") || n.hasPrefix("pond tuft") }   // 풀잎: LOD 는 폭만 넓힘 (키 그대로), 2 단계까지
+  // 12-06 임포스터 원형: 나무 + 화단 덩이 (반지름 약 1.1 m, 3 만 6 천 개). 화단 덩이의 마지막 LOD 는 잎을 거의 다 버리고도 360 삼각형 (줄기 / 밑동) 이라
+  //  50 m 밖에선 화소당 2~8 삼각형 (작은 삼각형 문제), 가시성의 23~44 % 였음. CAU_IMPBED=0 = 옛 (나무만)
+  static func impostorable(_ n: String) -> Bool { n.hasPrefix("tree|") || (n.hasPrefix("shrub bed") && ProcessInfo.processInfo.environment["CAU_IMPBED"] != "0") }
   static func isVeg(_ n: String) -> Bool { n.hasPrefix("tree|") || n.hasPrefix("shrub") || n.hasPrefix("lawn") || n.hasPrefix("pond tuft") }
   // 걷기 충돌 (발밑 / 벽 질의): 식물은 뺌 (경로 추적 길은 나무 잎까지 막았으나 래스터는 메모리가 먼저)
   static func collides(_ n: String) -> Bool { !(isVeg(n) || n.hasPrefix("treeproxy|") || n.hasPrefix("carproxy|") || n.hasPrefix("far ")) }   // 먼 땅 / 먼 도시는 걸어갈 수 없음 (땅 높이장 안전망)
@@ -570,6 +574,7 @@ final class RasterRenderer {
   var impL = Int(ProcessInfo.processInfo.environment["CAU_IMPL"] ?? "1") ?? 1   // 이 LOD 단계부터 임포스터 후보 (99 = 끔)
   var impPx = Float(ProcessInfo.processInfo.environment["CAU_IMPPX"] ?? "32") ?? 32   // 나무 화면 반지름이 이 화소 밑이면 임포스터 (칸 64 텍셀 = 지름)
   static let rstat = ProcessInfo.processInfo.environment["CAU_RSTAT"] == "1"
+  static let skipObj = ProcessInfo.processInfo.environment["CAU_SKIPOBJ"].map { $0.split(separator: ",").map(String.init) }
   // 자르기 + LOD -> 그릴 묶음 (목록 버퍼 off 부터 씀). lodBias: 그림자 먼 캐스케이드는 거칠게
   // ortho > 0: 그림자 (정사영) 텍셀 크기 m -> 화소 발자국이 거리와 무관
   func cull(planes pl: [SIMD4<Float>], cam: SIMD3<Float>, pixAngle: Float, ortho: Float = 0, list: UnsafeMutablePointer<UInt32>, off: inout Int, lodBias: Int, cullScale: Float, shadowC: Int = -1, out: inout [Batch]) {
@@ -579,6 +584,7 @@ final class RasterRenderer {
     var tmp = [[UInt32]](repeating: [], count: 8); var tImp = [UInt32]()
     for (oi, o) in meta.objs.enumerated() {
       if shadowC >= 0 && o.maxShadowC < shadowC { continue }
+      if let sk = RasterRenderer.skipObj, sk.contains(where: { o.name.hasPrefix($0) }) { continue }   // 시험 CAU_SKIPOBJ=a,b (이름 앞부분): 비용 나누기
       if !o.chunks.isEmpty {
         var ds = [RDraw]()
         for c in o.chunks where boxIn(c.lo, c.hi) { ds += c.draws }
