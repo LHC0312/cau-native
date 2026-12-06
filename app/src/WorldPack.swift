@@ -29,7 +29,7 @@ enum WorldPack {
   }
 
   /// 소스가 있는 개발 실행인가 (번들은 소스가 없음)
-  static var devTree: Bool { FileManager.default.fileExists(atPath: CG_ROOT + "/native/app/src/main.swift") }
+  static var devTree: Bool { !Bundle.main.bundlePath.hasSuffix(".app") && FileManager.default.fileExists(atPath: CG_ROOT + "/native/app/src/main.swift") }   // 12-06: 번들 안에도 추적으로 소스가 복사되어 들어가 (지문이 읽으니까) 옛 검사로는 번들을 개발 실행으로 보고 일부 파일로 열쇠를 셈 -> 늘 안 맞아 켤 때마다 세계를 새로 지음. .app 안이면 번들 팩을 믿음
 
   /// 열쇠: 생성기 소스 내용 + 입력 자료 목록 (경로 / 크기 / 수정 시각) + 잎 밀도 + 판
   static func fingerprint(treeDensity: Float) -> String {
