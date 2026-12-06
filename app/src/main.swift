@@ -63,61 +63,49 @@ let world = try World(device: device, dir: root.appendingPathComponent(worldDir 
   // 12-06 P1: 구운 세계 팩 (WorldPack.swift). 열쇠가 맞으면 생성기 대신 팩을 읽음, 아니면 지금처럼 짓고 팩을 새로 씀 (cau cook = 늘 짓고 쓰고 끝냄)
   let packUse = worldDir == nil && WorldPack.argsEligible, packKey: String? = packUse && WorldPack.devTree ? WorldPack.fingerprint(treeDensity: TreeGen.density) : nil
   if packUse && mode != "cook", let side = try WorldPack.read(WorldPack.path, key: packKey, into: B, texNames: texLib.names) {
-    Campus.ground = side.ground; Campus.bakedSurface = side.surface; Lamps.gpu = side.lamps
+    Campus.ground = side.ground; Campus.bakedSurface = side.surface; Lamps.gpu = side.lamps; W.objNode = side.objNode
     classMapTex = Campus.classTexture(device: device); tintTex = GroundTint.texture(device: device)
     return
   }
   if packUse && !WorldPack.devTree { log("팩: 번들 팩이 없거나 맞지 않음 -> 원본 자료로 지음") }
-  if worldDir == nil {
-    // 원본 자료로 캠퍼스 (맵 틀)
-    let t0 = Date()
-    var G = try Campus.loadGround()
-    let zf = GroundZones.load()
-    GroundZones.carve(&G, zf)
-    if (arg("campus") ?? "1") != "0" {   // 땅 세션 캠퍼스 타일 (CampusGround.swift)
-      let nt = CampusGround.load(), np = CampusGround.pullTerrain(&G)
-      let nfw = CampusGround.fillNearWalls(&G); if arg("fillgaps") != "0" { log("타일 틈 메운 꼭짓점 \(CampusGround.fillTileGaps(&G))") }; if arg("pullbldg") != "0" { log("건물 안 옛 땅 내린 꼭짓점 \(CampusGround.pullInsideBuildings(&G))") }; log("땅 판 밑 꼭짓점 \(CampusGround.pullUnderPatches(&G))"); log("옛 땅 뾰족점 고름 \(CampusGround.flattenSpikes(&G))"); log("벽 밑 메운 꼭짓점 \(nfw)"); log("캠퍼스 땅 타일: 묶음 \(CampusGround.groups.count), 삼각형 \(nt), 옛 땅 내린 꼭짓점 \(np)")
-    }
-    if (arg("surround") ?? "1") != "0" { let ns = Surround.load(), np = Surround.pullTerrain(&G), nl = (arg("liftterrain") ?? "1") != "0" ? Surround.liftTerrain(&G) : 0, nc = CampusGround.liftToSurround(), ng = Surround.pullInsideGlassBoxes(&G); log("유리 상자 안 옛 땅 내림 \(ng)"); log("310 둘레 층: 묶음 \(Surround.groups.count), 삼각형 \(ns), 옛 땅 내린 꼭짓점 \(np), 올린 꼭짓점 \(nl), 차도 옆 타일 올린 꼭짓점 \(nc)") }
-    BankWall.load(root: root); log("옹벽 앞뒤 땅 고친 꼭짓점 \(BankWall.shapeTerrain(&G))")
-    Campus.ground = G
-    if let dp = ProcessInfo.processInfo.environment["CAU_DUMPG"] {   // 측정용: 고친 뒤 옛 1 m 땅 높이 (float32 nz x nx, 머리 없음, 틀 = lite.json height)
-      G.h.withUnsafeBufferPointer { try? Data(buffer: $0).write(to: URL(fileURLWithPath: dp)) }; log("땅 높이 덤프 \(dp) \(G.nx)x\(G.nz)")
-    }
-    var water = Material(); water.baseColor = SIMD4(0.058, 0.055, 0.016, 1); water.rough = 0.012; water.flags = MatFlag.water   // 11-19 Z03: 같은 시점 물 화소 B/G 렌더 0.19 vs VR pano11838 f0 0.46 (잼, 반사 섞인 값) -> B 0.005 -> 0.016 (어림)   // 탁한 녹황 연못: 하늘 세션 11-18 밤 pano11838 az10 el-4 물 / 107 벽 밝기 비 0.28, R/G 0.82, B/G 0.59 에 맞춘 값 (옛 0.022 0.032 0.016 은 하늘 반사만 남아 푸름, 어림)
-    var deck = Material(); deck.baseColor = SIMD4(0.16, 0.08, 0.055, 1); deck.rough = 0.7; deck.texBase = texLib.index("track")   // deck_dark (어림)
-    let nz = CampusGround.loaded ? 0 : GroundZones.add(B, zf, waterMat: water, deckMat: deck)   // 캠퍼스 타일에 물 / 데크 면이 있음
-    log("땅 구역 면 \(zf.count) 개, 물 / 데크 \(nz)")
-    Statue.addDragon(B, tex: texLib)
-    Statue.addMonument101(B, tex: texLib, G: G)
-    log("옹벽 블록 \(BankWall.add(B, tex: texLib))")
-    SoccerField.add(B, G)
-    log("등 \(Lamps.add(B))")
-    log("주차된 차 \(Cars.add(B, root: root, G: G))")   // data/cars.json (S-Map 정사에서 잼)
-    var terr = Material(); terr.flags = MatFlag.terrain; terr.rough = 0.9
-    if arg("terrain") != "0" { Campus.addTerrain(B, G, mat: terr) }   // 시험: 옛 1 m 땅 끄기
-    if CampusGround.loaded { log("캠퍼스 땅 재질 \(CampusGround.add(B, tex: texLib, water: water))"); log("땅 위 표시 칸 \(GroundMarks.add(B, root: root, G: G, tex: texLib))") }
-    if !Surround.groups.isEmpty { log("310 둘레 층 삼각형 \(Surround.add(B, tex: texLib))") }
-    if !Surround.groups.isEmpty && (arg("esc") ?? "1") != "0" { log("옛 앱 에스컬레이터 / 유리 덮개 모델 \(GLBModels.add(B, tex: texLib))") }   // sites/310 models/escalator/*.glb
-    if (arg("far") ?? "1") != "0" { log("먼 땅 삼각형 \(FarTerrain.add(B, root: root, G: G))") }
-    let nb = try Campus.addBuildings(B, ground: G, wallTex: texLib.index("concrete"), roofTex: texLib.index("concrete"), brickTex: texLib.index("brick"), graniteTex: texLib.index("granite"), slabTex: texLib.index("concrete_slab"), metalTex: texLib.index("metal"), rubbleTex: texLib.index("rubble"))
-    classMapTex = Campus.classTexture(device: device)
-    Entrances.prepare(root)
-    let np = (arg("precise") ?? "1") == "0" ? 0 : try Precise.add(B, root: root, tex: texLib)
-    log("310 현관 \(Entrances.add(B, root: root, tex: texLib))")
-    log("외장 덧붙임 \(FacadeOverlay.add(B, root: root, tex: texLib))")   // data/facade_overlay.json
-    let noff = Offcampus.add(B, G, tex: texLib); log("캠퍼스 밖 건물 \(noff)")
-    if (arg("roads") ?? "1") != "0" { let (nr, nm) = Roads.add(B, G, tex: texLib); log("도로망: 길 \(nr), 칠 조각 \(nm)") }
-    if (arg("grass") ?? "1") != "0" { let ng = Lawn.add(B, G); log("잔디 조각 \(ng)") }
-    tintTex = GroundTint.texture(device: device)
-    log(String(format: "캠퍼스: 땅 %dx%d, 건물 solid %d, 정밀 재질 묶음 %d, %.1f s", G.nx, G.nz, nb, np, Date().timeIntervalSince(t0)))
+  if worldDir == nil {   // 12-06: 교내 지도 = 세계 나무 (WorldGraph.swift) 를 뿌리부터 차례대로
+    let wb = WorldBuild(B: B, W: W, tex: texLib, root: root, device: device)
+    try WorldGraph.build(wb)
+    classMapTex = wb.classMapTex; tintTex = wb.tintTex
+    W.objNode = WorldGraph.objNodes(wb)
+  } else if (arg("trees") ?? "1") != "0" {   // 옛 웹 내보내기 세계 (--world)
+    try Forest.add(B, origin: W.origin, path: root.appendingPathComponent(arg("treesfile") ?? "data/trees.json"), limit: Int(arg("treelimit") ?? "1000000")!)
   }
-  if worldDir == nil && (arg("shrubs") ?? "1") != "0" { if (arg("beds") ?? "1") != "0" { _ = ShrubBeds.add(B, tex: texLib) }; try Shrubs.add(B, path: root.appendingPathComponent("data/trees.json"), skipOffcampus: false); log("사진 생울타리 잎 \(Hedges.add(B, root: root, tex: texLib))");   /* 11-22: 화단 덮개를 먼저 (Shrubs 가 덮은 칸을 봄) */ let (nr, nt) = PondEdge.add(B, tex: texLib); log("연못 물가 막돌 \(nr), 풀 포기 \(nt), 데크 널 \(PondEdge.addDeck(B, tex: texLib)), 바닥 삼각형 \(PondEdge.addBottom(B))"); log("연못 정원 데크 널 \(PondGarden.addDecks(B, tex: texLib)), 판석 삼각형 \(PondGarden.addPaths(B, tex: texLib)), 의자 / 휴지통 \(PondGarden.addProps(B, tex: texLib)), 널길 / 안내판 \(PondGarden.addWalksSigns(B, tex: texLib)), 장소 바위 \(PondGarden.addRocks(B, tex: texLib))") }   // data/hedges_extra.json
-  if (arg("trees") ?? "1") != "0" { try Forest.add(B, origin: worldDir == nil ? .zero : W.origin, path: root.appendingPathComponent(arg("treesfile") ?? "data/trees.json"), limit: Int(arg("treelimit") ?? "1000000")!) }
   if packUse && WorldPack.devTree, let key = packKey {
-    do { try WorldPack.write(B, side: WorldPack.Side(ground: Campus.ground, surface: Campus.ground.map { Campus.bakeSurface($0) }, lamps: Lamps.gpu, texNames: texLib.names), key: key, to: WorldPack.path) } catch { log("팩 쓰기 실패: \(error)") }
+    do { try WorldPack.write(B, side: WorldPack.Side(ground: Campus.ground, surface: Campus.ground.map { Campus.bakeSurface($0) }, lamps: Lamps.gpu, texNames: texLib.names, objNode: W.objNode), key: key, to: WorldPack.path) } catch { log("팩 쓰기 실패: \(error)") }
   }
   if mode == "cook" { log("cook 끝"); exit(0) }
+}
+if mode == "world" {   // 12-06: cau world tree | cau world where x,z [--r 4]  (세계 나무 / 한 자리의 장소, 마디, 입력, 물체)
+  let sub = args.count > 2 ? args[2] : "tree"
+  PlaceIndex.load()
+  if sub == "tree" {
+    var ic = [Int](repeating: 0, count: world.objNames.count); for o in world.instObj where o >= 0 { ic[Int(o)] += 1 }
+    WorldGraph.printTree(objNode: world.objNode, instCount: ic)
+    print("장소: 건물 \(PlaceIndex.buildings.count), 땅 구역 \(PlaceIndex.zones.count) (+ 캠퍼스 구역 밖, 캠퍼스 밖)")
+  } else if sub == "where" {
+    let v = (args.count > 3 ? args[3] : "-114,132").split(separator: ",").map { Float($0)! }; let r = Float(arg("r") ?? "4")!
+    let p = SIMD2(v[0], v[1]); let pl = PlaceIndex.place(at: p)
+    print(String(format: "자리 (%.2f, %.2f): 장소 %@ (%@)", p.x, p.y, pl.id, pl.name))
+    if let G = Campus.ground { print(String(format: "  걷는 면 높이 %.2f m", Campus.height(G, p.x, p.y))) }
+    var hits = [(Float, Int)]()
+    for (i, M) in world.instXf.enumerated() where i < world.instIDs.count {
+      let t = SIMD2(M.columns.3.x, M.columns.3.y == 0 && M.columns.3.x == 0 ? 1e9 : M.columns.3.z); let d = simd_length(t - p); if d < r { hits.append((d, i)) } }
+    var nodes = [String: Int]()
+    for (_, i) in hits { let o = Int(world.instObj[i]); let nid = o < world.objNode.count ? world.objNode[o] : "(올릴 때 더함)"; nodes[nid, default: 0] += 1 }
+    print("  \(Int(r)) m 안 인스턴스 \(hits.count) 개, 마디별:")
+    for (nid, c) in nodes.sorted(by: { $0.value > $1.value }) {
+      let n = WorldGraph.root.first { $0.id == nid }
+      print("   - \(nid) (\(n?.title ?? "")): \(c)  입력 \(n?.inputs.joined(separator: ", ") ?? "")")
+    }
+    for (d, i) in hits.sorted(by: { $0.0 < $1.0 }).prefix(10) { let o = Int(world.instObj[i]); print(String(format: "     %.1f m  %@  [%@]", d, world.label(ofInstance: i), o < world.objNode.count ? world.objNode[o] : "")) }
+  }
+  exit(0)
 }
 if mode == "ids" {   // 12-06: cau ids --at x,z [--r 3] -> 그 둘레 인스턴스의 안정 ID (생성 결과가 바뀌어도 같은지 보는 디버그)
   let v = (arg("at") ?? "-114,132").split(separator: ",").map { Float($0)! }; let r = Float(arg("r") ?? "3")!

@@ -193,6 +193,8 @@ enum RasterPrep {
     //    나무 껍질 조각은 굵기 어림 (넓이 / (2 pi 길이)) 이 단계 문턱보다 가는 것을 뺌. 관목 / 화단 = 형상 상자 대각선의 12 % 보다 작은 조각이 잎
     var nLod = 0, lodTris = 0
     let vegGeos = Set(B.objs.filter { isVeg($0.name) && $0.xforms.count > 1 }.map { $0.geo })
+    // 12-06: 잎을 남길지 고르는 해시 씨앗 = 형상을 쓰는 첫 물체 이름 (전엔 형상 번호라 생성기 차례가 바뀌면 남는 잎이 바뀌었음 -> 세계 나무를 따라 하나로)
+    var geoSeed = [Int: UInt64](); for o in B.objs where geoSeed[o.geo] == nil { geoSeed[o.geo] = Array(o.name.utf8).withUnsafeBytes { StableID.fnv($0) } }
     for g in vegGeos.sorted() {
       let G = B.geos[g]; let isTree = B.objs.contains { $0.geo == g && $0.name.hasPrefix("tree|") }, blade = B.objs.contains { $0.geo == g && isBlade($0.name) }
       let v1 = g + 1 < B.geos.count ? B.geos[g + 1].vertexBase : nV; let nv = v1 - G.vertexBase
@@ -228,7 +230,7 @@ enum RasterPrep {
             var side = SIMD3<Float>(1, 0, 0)
             if blade, start[c + 1] > start[c] { let t = Int(order[start[c]]); let a = Int(I[gr.indexOffset + t * 3]) + G.vertexBase, b = Int(I[gr.indexOffset + t * 3 + 1]) + G.vertexBase; let d = SIMD3(P[b * 3] - P[a * 3], P[b * 3 + 1] - P[a * 3 + 1], P[b * 3 + 2] - P[a * 3 + 2]); if length(d) > 1e-6 { side = normalize(d) } }   // 풀잎 폭 방향 = 첫 두 꼭짓점
             let leaf = isTree ? (gk == 1) : (blade || diag < 0.12 * gdiag)
-            var h = UInt64(UInt32(c) &* 2654435761) ^ (UInt64(g) << 32) ^ UInt64(gk) << 48; h = (h ^ (h >> 31)) &* 0xBF58476D1CE4E5B9; h ^= h >> 29
+            var h = UInt64(UInt32(c) &* 2654435761) ^ ((geoSeed[g] ?? UInt64(g)) << 32) ^ UInt64(gk) << 48; h = (h ^ (h >> 31)) &* 0xBF58476D1CE4E5B9; h ^= h >> 29
             comps.append(Comp(tri0: start[c], nt: Int(cnt[c]), c: cen, area: area, diag: diag, leaf: leaf, r: area / (2 * .pi * max(diag, 1e-3)), h: Float(h >> 40) / Float(1 << 24), side: side))
             if leaf && leafDiags.count < 4000 { leafDiags.append(diag) }
           }

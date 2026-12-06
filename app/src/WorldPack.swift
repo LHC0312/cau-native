@@ -12,7 +12,7 @@ import CryptoKit
 import simd
 
 enum WorldPack {
-  static let version: UInt32 = 2   // 2: 걷는 면 높이 격자
+  static let version: UInt32 = 3   // 2: 걷는 면 높이 격자, 3: 물체 -> 세계 나무 마디
   static let magic: [UInt8] = Array("CAUWPK".utf8)
   static var path: URL { URL(fileURLWithPath: CG_ROOT + "/native/data/cooked/world.pack") }
   static let chunk = 64 << 20
@@ -58,7 +58,7 @@ enum WorldPack {
     return h.finalize().map { String(format: "%02x", $0) }.joined()
   }
 
-  struct Side { var ground: GroundInfo?; var surface: GroundInfo?; var lamps: [LampGPU]; var texNames: [String] }
+  struct Side { var ground: GroundInfo?; var surface: GroundInfo?; var lamps: [LampGPU]; var texNames: [String]; var objNode: [String] = [] }
 
   // MARK: 쓰기
   static func write(_ B: MeshBuilder, side: Side, key: String, to url: URL) throws {
@@ -97,6 +97,7 @@ enum WorldPack {
     for gg in [side.ground, side.surface] { if let G = gg { mu32(1); var f = [G.x0, G.z0, G.d]; meta.append(Data(bytes: &f, count: 12)); mu32(UInt32(G.nx)); mu32(UInt32(G.nz)); marr(G.h) } else { mu32(0) } }
     marr(side.lamps)
     mu32(UInt32(side.texNames.count)); for n in side.texNames { mstr(n) }
+    mu32(UInt32(side.objNode.count)); for n in side.objNode { mstr(n) }   // 3: 물체 -> 세계 나무 마디
     // 머리
     w(Data(magic)); u32(version); mstr2(key, w); u32(UInt32(MemoryLayout<VAttr>.stride)); u32(UInt32(MemoryLayout<Material>.stride))
     meta.withUnsafeBytes { blob($0) }
@@ -157,10 +158,11 @@ enum WorldPack {
     let ground = grid(), surface = grid()
     let lamps = marr(LampGPU.self)
     var names = [String](); for _ in 0..<Int(mu32()) { names.append(mstr()) }
+    var objNode = [String](); for _ in 0..<Int(mu32()) { objNode.append(mstr()) }
     if names != texNames { log("팩: 질감 표가 다름 -> 새로 지음"); return nil }
     B.pos = try blob(Float.self); B.attrs = try blob(VAttr.self); B.idx = try blob(UInt32.self)
     B.geos = geos; B.objs = objs
     log(String(format: "팩 읽음: 형상 %d, 물체 %d, 꼭짓점 %d, %.1f s", geos.count, objs.count, B.pos.count / 3, Date().timeIntervalSince(t0)))
-    return Side(ground: ground, surface: surface, lamps: lamps, texNames: names)
+    return Side(ground: ground, surface: surface, lamps: lamps, texNames: names, objNode: objNode)
   }
 }

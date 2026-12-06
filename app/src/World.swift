@@ -46,6 +46,7 @@ final class World {
   var xfBuf: MTLBuffer!           // 모든 인스턴스 물체 -> 세계 (RawInstance 배치, 래스터 꼭짓점 셰이더가 읽음)
   var subCount = 0
   // 12-06 안정 ID (StableID.swift): 인스턴스 -> ID / 물체, ID -> 인스턴스
+  var objNode = [String]()   // 12-06 물체 차례 -> 만든 세계 나무 마디 (WorldGraph)
   var instIDs = [UInt64](), instObj = [Int32](), idToInst = [UInt64: Int](), objNames = [String](), instXf = [simd_float4x4](), dependents = [Int: [Int]]()
   // 12-06 움직이는 인스턴스 (Scene.swift): TLAS 인스턴스 버퍼 / 서술 / 인스턴스 -> TLAS 칸 (래스터는 충돌용만이라 -1 있음)
   var prevXfBuf: MTLBuffer?, movedThis = Set<Int>(), movedLast = Set<Int>()
