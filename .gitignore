@@ -11,3 +11,5 @@ __pycache__/
 *.pyc
 # 구운 세계 팩 (cau cook 이 다시 만듦, 12-06)
 data/cooked/
+# 12-06 Jolt 정적 라이브러리 / 목적 파일 (app/physics/build_jolt.sh 가 다시 만듦)
+build/

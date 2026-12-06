@@ -51,6 +51,7 @@ final class World {
   // 12-06 움직이는 인스턴스 (Scene.swift): TLAS 인스턴스 버퍼 / 서술 / 인스턴스 -> TLAS 칸 (래스터는 충돌용만이라 -1 있음)
   var prevXfBuf: MTLBuffer?, movedThis = Set<Int>(), movedLast = Set<Int>()
   var tlInstBuf: MTLBuffer?, tlDesc: MTLInstanceAccelerationStructureDescriptor?, tlScratch: MTLBuffer?, instToTL = [Int32](), dynamicDirty = false, dynRebuilds = 0
+  var physSrc: CollisionSrc?   /* 12-06 물리 (app/physics/Physics.swift): 충돌 형상 원본 (형상 꼭짓점 / 색인 범위, 물체 -> 형상) */
 
   init(device: MTLDevice, dir: URL, queue: MTLCommandQueue, extra: (MeshBuilder, World) throws -> Void) throws {
     self.device = device
@@ -254,6 +255,7 @@ final class World {
     subCount = subs.count
     instanceCount = raws.count
     assignStableIDs(B, objFirst: objFirst)
+    physSrc = CollisionSrc(B, objFirst: objFirst, nVerts: B.attrs.count)   /* 12-06 물리: 꼭짓점 / 색인은 GPU 공유 버퍼 (posBuf / idxBuf) 를 그대로 읽음 */
     instXf = B.objs.flatMap { $0.xforms }   // 인스턴스 자리 (디버그 / 고르기용, 물체 순서 = 인스턴스 순서)
     if ProcessInfo.processInfo.environment["CAU_INSTLIST"] == "1" { var i = 0; for o in B.objs { print("INST \(i) \(o.xforms.count) \(o.name)"); i += o.xforms.count } }   // 측정용: 인스턴스 번호 -> 물체 이름
     func buf<T>(_ a: [T]) -> MTLBuffer { a.withUnsafeBytes { device.makeBuffer(bytes: $0.baseAddress!, length: max($0.count, 16), options: .storageModeShared)! } }

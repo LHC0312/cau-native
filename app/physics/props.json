@@ -1,0 +1,11 @@
+{
+  "note": "12-06 물리 시범: 동적 몸체로 만들 놓인 물체 (안정 ID = StableID.swift, 이름 + 자리 cm 해시). 연못 정원 의자 / 휴지통 (data/pond_garden.json, 변환을 꼭짓점에 구워 자리 0). 질량 kg (어림: 등받이 공원 의자 40, 재활용 휴지통 0.7 배 12)",
+  "dynamic": [
+    {"id": "e709514636435a72", "name": "pond prop|benchC", "mass": 40, "friction": 0.5},
+    {"id": "486c55b7d59829b5", "name": "pond prop|bench2", "mass": 40, "friction": 0.5},
+    {"id": "d9ed5d5a90c455ec", "name": "pond prop|bin_s", "mass": 12, "friction": 0.5},
+    {"id": "d38f1d2f7ccbfdcb", "name": "pond prop|benchL", "mass": 40, "friction": 0.5},
+    {"id": "992080eb5065e7d6", "name": "pond prop|benchW", "mass": 40, "friction": 0.5},
+    {"id": "9e904d78dd637c20", "name": "pond prop|bin_w", "mass": 12, "friction": 0.5}
+  ]
+}

@@ -1,6 +1,6 @@
 // 12-06 P1 토대 4 단계: 게임 루프를 시스템으로 나눔 (docs/ARCHITECTURE.md "고정 틱 시뮬 + 가변 렌더 + 보간").
 //  Simulation 이 고정 60 Hz 로 시스템들을 차례로 돌리고 (남은 시간은 다음 장으로), 렌더는 앞 / 이번 틱 사이를 보간한 자리로 그림.
-//  시스템: PlayerController (걷기 / 날기 / 중력 / 벽, 옛 GameView.update 를 그대로 옮김). 나중에 물리 (Jolt), 상호작용, 문, 사람 / 차가 여기 붙음.
+//  시스템: PlayerController (걷기 / 날기 / 중력 / 벽, 옛 GameView.update 를 그대로 옮김), PhysicsStepSystem (12-06 Jolt, app/physics). 나중에 상호작용, 문, 사람 / 차가 여기 붙음.
 //  시스템은 SimContext 로 입력 / 세계 (setTransform) / 충돌 질의 결과를 받음. 마우스 시점은 렌더 장마다 (반응 지연 없게)
 import Foundation
 import simd
@@ -22,6 +22,7 @@ final class PlayerController: GameSystem {
   let eyeH: Float = 1.65
   // 조작: WASD 이동, Shift 달리기, Space 점프 / 위, C 아래 (옛 GameView.update)
   func step(_ c: inout SimContext, _ dt: Float) {
+    if let P = Physics.shared, P.drive(self, &c, dt) { return }   /* 12-06 걷기 = Jolt 캐릭터 (app/physics/Physics.swift). 날기 / 물리 끔 / 짓는 중이면 아래 옛 GPU 질의 길 */
     let keys = c.input.keys
     let speedBase: Float = walk ? 1.4 : 12
     let speed = speedBase * (keys.contains(56) || keys.contains(60) ? (walk ? 3.6 : 6) : 1)

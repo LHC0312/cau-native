@@ -11,6 +11,9 @@ NAT=${0:A:h:h}; CG=${NAT:h}
 mkdir -p $OUT; T=$(mktemp -d $OUT/build.XXXX)
 # 0) 구운 세계 팩 (12-06 P1, data/cooked/world.pack): 번들은 소스가 없어 다시 지을 수 없으므로 먼저 굽고 꼭 넣음
 $NAT/bin/cau cook > $T/cook.log 2>&1 || { echo '팩 굽기 실패'; tail -5 $T/cook.log; exit 1 }
+# 0b) 12-06 물리 구운 형상 (data/cooked/physics_raster.bin / physics_pt.bin, Jolt 직렬화): 번들 안에는 쓸 수 없어 없으면 켤 때마다 지음 (M4 약 3 s)
+#  -> 렌더러마다 물리 시험 (떨어뜨리기만, 창 잠깐) 을 돌려 만들고 넣음
+for rr in 1 0; do CAU_PHYSTEST=drop $NAT/bin/cau play --raster $rr > $T/phys_$rr.log 2>&1 || true; grep -h '물리 (Jolt' $T/phys_$rr.log | head -1 | cut -c1-120; done
 # 1) 추적
 cat > $T/tr.c <<'EOF'
 #include <stdio.h>
@@ -37,6 +40,8 @@ APP=$OUT/CAU.app; rm -rf $APP; R=$APP/Contents/Resources/CG; mkdir -p $APP/Conte
 n=0; while read p; do [ -f "$p" ] || continue; r=${p#$CG/}; case "$r" in native/bin/*) continue;; esac; mkdir -p "$R/${r:h}"; cp "$p" "$R/$r"; n=$((n+1)); done < $T/u.txt
 mkdir -p $R/native/app/shaders && cp $NAT/app/shaders/* $R/native/app/shaders/
 mkdir -p $R/native/data/cooked && cp $NAT/data/cooked/world.pack $R/native/data/cooked/   # 12-06: 구운 세계 팩 (추적에 안 잡혀도)
+cp $NAT/data/cooked/physics_*.bin $R/native/data/cooked/ 2>/dev/null || echo '물리 구운 형상 없음 (켤 때 지음)'   # 12-06 Jolt 형상
+mkdir -p $R/native/app/physics $R/native/third_party/jolt && cp $NAT/app/physics/props.json $R/native/app/physics/ && cp $NAT/third_party/jolt/LICENSE $R/native/third_party/jolt/   # 12-06 동적 시범 물체 (안정 ID), Jolt MIT 라이선스
 cp $NAT/data/tex_dl/LICENSES.md $R/native/data/tex_dl/ 2>/dev/null || true
 echo "자료 $n 파일, $(du -sh $R | cut -f1)"
 # 2) 실행 파일, Info.plist, 아이콘, 서명

@@ -72,6 +72,9 @@ final class MenuOverlay: NSView {
       views.append(row("구름", slider(Double(g.r.sky.cloudCover), 0, 1, 13)))
       views.append(row("가시거리 (km)", slider(Double(g.r.sky.visibilityKm), 3, 80, 14)))
       views.append(row("노출 보정 (EV)", slider(Double(g.r.exposureComp), -2, 2, 15)))
+      views.append(row("물리 (Jolt)", seg(["끔", "켬"], Physics.enabled ? 1 : 0, 9)))   /* 12-06: 켬 = Jolt 캐릭터 (계단 / 경사 / 벽 미끄러짐, 물체 밀기), 끔 = 옛 GPU 광선 걷기. 바로 적용 */
+      let pb = NSButton(title: "물체 떨어뜨리기", target: self, action: #selector(physDrop)); pb.bezelStyle = .rounded; pb.isEnabled = Physics.shared != nil
+      views.append(row("물리 시범", pb))
       views.append(row("성능 표시", seg(["끔", "켬"], g.hud.isHidden ? 0 : 1, 6)))
       views.append(row("업데이트", seg(["자동", "알림만", "끔"], GameSettings.get("updateMode", 0), 8)))   // 12-06: 자동 = 뒤에서 받아 두고 다시 시작 / 끝낼 때 바꿈
       let ul = label(Updater.shared.statusText, size: 12); updStatus = ul
@@ -81,7 +84,7 @@ final class MenuOverlay: NSView {
       views.append(button("뒤로", #selector(back)))
     case 2:
       views.append(label("조작법", size: 22, bold: true))
-      for t in ["클릭: 마우스로 둘러보기 (Esc 로 메뉴)", "W A S D: 걷기,  Shift: 달리기", "Space: 뛰기 (날기: 위),  C: 날기 아래", "F: 걷기 / 날기 바꾸기", "[ ]: 시각 -/+ 15 분,  - =: 노출", ", .: 가시거리,  K: 구름,  N: 밤,  L: 계절", "I: 프레임 보간 켬 / 끔,  1~4: 화질 고정", "휠: 시야 (확대 / 축소)", "멈춰 있으면 점점 기준 화질로 맑아짐"] { views.append(label(t, size: 14)) }
+      for t in ["클릭: 마우스로 둘러보기 (Esc 로 메뉴)", "W A S D: 걷기,  Shift: 달리기", "Space: 뛰기 (날기: 위),  C: 날기 아래", "F: 걷기 / 날기 바꾸기", "[ ]: 시각 -/+ 15 분,  - =: 노출", ", .: 가시거리,  K: 구름,  N: 밤,  L: 계절", "I: 프레임 보간 켬 / 끔,  1~4: 화질 고정", "G: 보는 물체 밀기 (물리)", "휠: 시야 (확대 / 축소)", "멈춰 있으면 점점 기준 화질로 맑아짐"] { views.append(label(t, size: 14)) }
       views.append(button("뒤로", #selector(back)))
     default:
       views.append(label("일시 정지", size: 24, bold: true))
@@ -102,6 +105,7 @@ final class MenuOverlay: NSView {
   @objc func openSettings() { page = 1; build() }
   @objc func openControls() { page = 2; build() }
   @objc func back() { page = 0; build() }
+  @objc func physDrop() { Physics.shared?.dropAll(height: 1.5); game?.closeMenu(capture: true) }   /* 12-06 연못 정원 의자 / 휴지통을 1.5 m 위에서 떨어뜨림 */
   @objc func quit() { NSApp.terminate(nil) }
   var updStatus: NSTextField?
   @objc func checkUpdate() { Updater.shared.check(manual: true); refreshUpdate() }
@@ -122,6 +126,7 @@ final class MenuOverlay: NSView {
     case 5: g.r.forceNight = [-1, 1, 0][i]; g.r.skyDirty = true; g.r.accumN = 0; GameSettings.set("night", g.r.forceNight)
     case 6: g.hud.isHidden = i == 0; GameSettings.set("hud", i == 1)
     case 7: GameSettings.set("renderer", i); log("렌더러 \(i == 1 ? "래스터" : "경로 추적") -> 다시 켜면 적용")
+    case 9: Physics.enabled = i == 1; GameSettings.set("physics", i == 1); g.sim.player.velY = 0; log("물리 \(i == 1 ? "켬 (Jolt 캐릭터)" : "끔 (옛 GPU 광선 걷기)")")
     case 8: GameSettings.set("updateMode", i); if i == 0 { Updater.shared.check(manual: true) }; refreshUpdate()
     default: break
     }

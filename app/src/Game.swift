@@ -249,7 +249,10 @@ final class GameView: NSView {
   // 12-06: 이동 / 중력 / 벽은 Simulation (Sim.swift) 의 고정 60 Hz 틱으로. 여기선 입력을 넘기고 보간한 자리를 카메라에
   //  조작: WASD 이동, 마우스 시점 (클릭으로 잡기, Esc 풀기), Shift 달리기, F 걷기/날기, Space 점프/위, C 아래,
   //  [ ] 시각 -/+ 0.25 h, - = 노출, , . 가시거리, 1 2 3 렌더 배율 0.33 / 0.5 / 0.75, B 튐 수, P 촬영
-  lazy var sim: Simulation = { let s = Simulation(); s.player.pos = cam.pos; s.prevPos = cam.pos; return s }()
+  lazy var sim: Simulation = { let s = Simulation(); s.player.pos = cam.pos; s.prevPos = cam.pos
+    s.systems.append(PhysicsStepSystem()); Physics.start(r.world)   /* 12-06 물리 (Jolt, app/physics): 뒤 스레드에서 짓고 되면 걷기가 Jolt 캐릭터로 */
+    return s }()
+  lazy var physTest: PhysTest? = PhysTest.fromEnv()   /* 12-06 CAU_PHYSTEST=1: 떨어뜨리기 + 계단 / 경사 / 벽 걷기 자동 시험 (app/physics/PhysTest.swift) */
   func stepSim(_ dt: Float) -> Bool {
     sim.player.walk = walk
     if sim.player.walk != walkPrev { sim.player.velY = 0; walkPrev = walk }
@@ -257,8 +260,9 @@ final class GameView: NSView {
     if walkTest {   // 12-06 시험 CAU_WALKTEST=1: 틱 60~300 동안 W 를 누른 채 걷고 자리 / 땅 높이를 적고 끝냄
       if sim.ticks >= 60 && sim.ticks < 300 { k.insert(13) }
       if sim.ticks % 60 == 0 && sim.ticks != wtLast { wtLast = sim.ticks; let g = Campus.ground.map { Campus.height($0, cam.pos.x, cam.pos.z) } ?? -1; log(String(format: "걷기 시험 틱 %d: 자리 (%.2f, %.2f, %.2f) 땅 %.2f 눈높이 %.2f 질의 %@", sim.ticks, cam.pos.x, cam.pos.y, cam.pos.z, g, cam.pos.y - g, probeOK ? "됨" : "아직")) }
-      if sim.ticks >= 420 { log("걷기 시험 끝"); exit(0) }
+      if sim.ticks >= 420 { let ft = frameTimes.suffix(300).sorted(); log(String(format: "걷기 시험 끝: 물리 %@, 프레임 가운데 %.1f ms (p90 %.1f), 메모리 %.2f GB (최대 %.2f)", Physics.shared != nil && Physics.enabled ? "Jolt" : "끔 (GPU 질의)", ft.isEmpty ? 0 : ft[ft.count / 2] * 1000, ft.isEmpty ? 0 : ft[ft.count * 9 / 10] * 1000, footGB(), peakGB())); exit(0) }
     }
+    if let t = physTest { t.tick(self, &k) }
     var c = SimContext(world: r.world, input: SimInput(keys: k, yaw: cam.yaw), probe: lastProbe, groundY: lastProbe[0] > 0 ? lastProbeEye.y - lastProbe[0] : nil, probeOK: probeOK)
     let (p, mv) = sim.advance(dt, &c)
     cam.pos = p
@@ -273,6 +277,7 @@ final class GameView: NSView {
     keys.insert(e.keyCode)
     switch e.charactersIgnoringModifiers ?? "" {
     case "f": walk.toggle(); sim.player.velY = 0
+    case "g": if let P = Physics.shared { let d = SIMD3<Float>(sin(cam.yaw) * cos(cam.pitch), sin(cam.pitch), -cos(cam.yaw) * cos(cam.pitch)); if let n = P.shove(eye: cam.pos, dir: d) { log("밀기: \(n)") } }   /* 12-06 보는 물체 밀기 (Jolt 동적 몸체) */
     case "[": r.sky.hour -= 0.25; r.accumN = 0
     case "]": r.sky.hour += 0.25; r.accumN = 0
     case "-": r.exposureComp -= 0.25; r.accumN = 0
