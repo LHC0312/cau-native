@@ -273,11 +273,13 @@ if mode == "rtcap" {
   R.profSplit = arg("prof") == "1"; var pc = [Double](), pt = [Double](), rp = [[Double]]()
   if arg("pipe") == "1" {   // 게임처럼 기다리지 않고 이어 그림 (2 장까지 겹침): GPU 가 쉬며 클럭을 낮추는지 확인
     let sem = DispatchSemaphore(value: 2); let lock = NSLock(); var ts = [Double](); let t0 = Date()
-    for i in 0..<n { sem.wait(); cam.yaw += yr / 60; let cb = queue.makeCommandBuffer()!; R.encodeFrame(cb, cam: cam, accumulate: false); R.encodePresent(cb, src: R.displaySource, dst: ldr)
+    var cpuE = [Double](), reflE = [Double]()   // 12-06: 장마다 CPU 인코딩 시간 (CPU 가 막는지)
+    for i in 0..<n { sem.wait(); cam.yaw += yr / 60; let cb = queue.makeCommandBuffer()!; let te = Date(); R.encodeFrame(cb, cam: cam, accumulate: false); R.encodePresent(cb, src: R.displaySource, dst: ldr); if i >= 8 { cpuE.append(Date().timeIntervalSince(te) * 1000); reflE.append(R.raster?.reflMs ?? 0); R.raster?.reflMs = 0 }
       cb.addCompletedHandler { c in lock.lock(); if i >= 8 { ts.append(c.gpuEndTime - c.gpuStartTime) }; lock.unlock(); sem.signal() }; cb.commit() }
     for _ in 0..<2 { sem.wait() }
     ts.sort(); log(String(format: "이어 그림: GPU 가운데 %.2f ms (p90 %.2f), 벽시계 %.2f ms/장", ts[ts.count / 2] * 1000, ts[ts.count * 9 / 10] * 1000, Date().timeIntervalSince(t0) * 1000 / Double(n)))
     if let rr = R.raster { log(String(format: "래스터: 삼각형 %d, 그리기 %d, 인스턴스 목록 %d, CPU 자르기 %.2f ms", rr.stats.tris, rr.stats.draws, rr.stats.inst, rr.cullMs)) }
+    cpuE.sort(); log(String(format: "CPU 인코딩: 가운데 %.2f ms (p90 %.2f), 반사 면 평균 %.2f ms/장", cpuE[cpuE.count / 2], cpuE[cpuE.count * 9 / 10], reflE.reduce(0, +) / Double(max(reflE.count, 1))))
     log(String(format: "메모리: 최대 %.2f GB, 지금 %.2f GB", peakGB(), footGB()))
     exit(0)
   }

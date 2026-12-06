@@ -56,7 +56,7 @@ func checkLayouts() {
   precondition(MemoryLayout<RawInstance>.stride == MemoryLayout<MTLAccelerationStructureInstanceDescriptor>.stride, "RawInstance")
   precondition(MemoryLayout<PostU>.stride == 48, "PostU \(MemoryLayout<PostU>.stride)")
   precondition(MemoryLayout<TexSetGPU>.stride == 64, "TexSetGPU \(MemoryLayout<TexSetGPU>.stride)")
-  precondition(MemoryLayout<RShade>.stride == 656, "RShade \(MemoryLayout<RShade>.stride)")
+  precondition(MemoryLayout<RShade>.stride == 672, "RShade \(MemoryLayout<RShade>.stride)")
 }
 
 // --- 수학 ---

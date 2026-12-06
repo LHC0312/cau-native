@@ -354,6 +354,7 @@ struct RShade {
   var tune2 = SIMD4<Float>(1.0, 1.5, 1, 1)
   var vpJ = matrix_identity_float4x4, invVpJ = matrix_identity_float4x4, view = matrix_identity_float4x4
   var projP = SIMD4<Float>(1, 1, 0.05, 0.5)   // w = GTAO 반지름 (12-05: 1 m 는 프로브와 겹쳐 차 / 수관을 25~30 % 더 어둡게 함)
+  var reflC = SIMD4<Float>(0, 0, 0, 0)   // 12-06 반사 큐브: xyz = 가운데 (그린 카메라 자리), w = 씀 (1)
   var tune3 = SIMD4<Float>(0.5, 0, 0.05, 1)   // x = 잎 그림자 법선 밀기 (텍셀 배수), y = 잎 깊이 치우침 배수, z = 그림자 깊이 치우침 (m), w = 하드웨어 기울기 치우침 상한 (텍셀).
   //  12-05 밤: 옛 값 (1.5, 1, 0.15 m, 상한 0.01 = 깊이 범위 3000 m 의 30 m) 은 해에 비스듬한 잎 / 풀잎을 그림자 지도에서 수십 cm~수 m 뒤로 밀어 수관 속 잎이 해를 받는 몫이 경로 추적 0.28 의 1.7 배 (0.47), 잔디 0.59 -> 0.92 였음. 잎 = 법선 밀기만 (얇은 면), 상한 1 텍셀
 }
@@ -406,6 +407,16 @@ final class RasterRenderer {
   var lists: [MTLBuffer] = []; var listIdx = 0
   var scaler: MTLFXTemporalScaler?
   var RS = RShade()
+  // 12-06 반사 큐브 (GTA V 식 카메라 둘레 큐브를 한 장에 한 면씩 + 거리 큐브로 광선 찾기 = Szirmay-Kalos 2005 거리 임포스터). SSR 이 못 맞힌 (화면 밖) 반사를 채움. CAU_REFLN=0 = 끔
+  static let reflNoTrace = ProcessInfo.processInfo.environment["CAU_REFLTRACE"] == "0"   // 시험: 면은 그리고 찾기는 안 함 (비용 나누기)
+  // 면 갱신 간격 (장): HW RT 없는 칩 (M1 / M2) 은 2 (M1 310 유리 시점: 장마다 한 면이면 셰이딩 +2.65 ms, 그중 면 그리기가 약 2/3), 나머지 1
+  static let reflEvery = max(1, Int(ProcessInfo.processInfo.environment["CAU_REFLEVERY"] ?? (MTLCreateSystemDefaultDevice()?.supportsFamily(.apple9) == true ? "1" : "2")) ?? 1)
+  static let reflTracked = ProcessInfo.processInfo.environment["CAU_REFLTRACK"] == "1"   // 시험: 옛 (위험 추적)
+  static let reflN = Int(ProcessInfo.processInfo.environment["CAU_REFLN"] ?? "128") ?? 128
+  var reflCube: MTLTexture?, reflDist: MTLTexture!, reflFace: [MTLTexture] = [], reflDFace: [MTLTexture] = []
+  var visF: MTLTexture!, gvisF: MTLTexture!, depthF: MTLTexture!, motF: MTLTexture!, auxF: MTLTexture!, aoF: MTLTexture!, reflDistPSO: MTLComputePipelineState!
+  var shadePSOc: MTLComputePipelineState!, reflFence: MTLFence?
+  var reflDone = 0, reflCenter = SIMD3<Float>(0, 0, 0), reflMs = 0.0
   var lodK: Float = Float(ProcessInfo.processInfo.environment["CAU_LODK"] ?? "4") ?? 4   // 잎 하나가 이 화소보다 작아지면 다음 LOD (12-04 M1 재고 3 -> 6, 12-05 먼 나무를 임포스터로 돌리고 4: 6 은 중간 나무 잎이 큰 카드로 보였음)
   var stats = (tris: 0, draws: 0, inst: 0, shadowTris: 0)
   var cullMs = 0.0
@@ -454,6 +465,7 @@ final class RasterRenderer {
     impShadowPSO = try device.makeRenderPipelineState(descriptor: isd)
     impBakePSO = try device.makeComputePipelineState(function: lib.makeFunction(name: "impBake")!)
     bakeImpostors()
+    if RasterRenderer.reflN > 0 { try makeRefl(RasterRenderer.reflN) }
   }
 
   func bakeImpostors() {
@@ -503,6 +515,75 @@ final class RasterRenderer {
     }
     log(String(format: "나무 임포스터: 원형 %d, 지도 %dx%d x %d, %.2f s, LOD %d 단계부터", trees.count, A, A, trees.count, Date().timeIntervalSince(t0), impL))
   }
+  func makeRefl(_ N: Int) throws {
+    let cd = MTLTextureDescriptor.textureCubeDescriptor(pixelFormat: .rgba16Float, size: N, mipmapped: true); cd.usage = [.shaderRead, .shaderWrite, .pixelFormatView]; cd.storageMode = .private
+    // 위험 추적 끔: 추적하면 다음 장 셰이딩이 앞 장 면 쓰기 (장 끝) 를 기다려 장 사이 겹침이 깨짐 (M1 310 유리 시점 GPU +1.3 ms 인데 벽시계 +6.7 ms). 한 장 안 차례는 펜스로, 앞 장과 겹쳐 읽는 것은 한 면 한 장 어긋남이라 둠
+    if !RasterRenderer.reflTracked { cd.hazardTrackingMode = .untracked }
+    let c = device.makeTexture(descriptor: cd)!
+    let dd = MTLTextureDescriptor.textureCubeDescriptor(pixelFormat: .r16Float, size: N, mipmapped: false); dd.usage = [.shaderRead, .shaderWrite, .pixelFormatView]; dd.storageMode = .private; if !RasterRenderer.reflTracked { dd.hazardTrackingMode = .untracked }
+    reflDist = device.makeTexture(descriptor: dd)!
+    reflFace = (0..<6).map { c.makeTextureView(pixelFormat: .rgba16Float, textureType: .type2D, levels: 0..<1, slices: $0..<($0 + 1))! }
+    reflDFace = (0..<6).map { reflDist.makeTextureView(pixelFormat: .r16Float, textureType: .type2D, levels: 0..<1, slices: $0..<($0 + 1))! }
+    func tex(_ f: MTLPixelFormat, _ u: MTLTextureUsage, _ n: Int = N) -> MTLTexture { let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: f, width: n, height: n, mipmapped: false); d.usage = u; d.storageMode = .private; return device.makeTexture(descriptor: d)! }
+    visF = tex(.rg32Uint, [.renderTarget, .shaderRead]); gvisF = tex(.rg32Uint, [.renderTarget, .shaderRead]); depthF = tex(.depth32Float, [.renderTarget, .shaderRead])
+    motF = tex(.rg16Float, [.shaderRead, .shaderWrite]); auxF = tex(.rg16Float, [.shaderRead, .shaderWrite]); aoF = tex(.r16Float, [.shaderRead, .shaderWrite], 1)
+    reflDistPSO = try device.makeComputePipelineState(function: r.lib.makeFunction(name: "reflDistK")!)
+    do {   // 유리 / 물 층은 큐브에 안 그림: 비운 gvis 한 번
+      let cb = r.queue.makeCommandBuffer()!; let rp = MTLRenderPassDescriptor()
+      rp.colorAttachments[0].texture = gvisF; rp.colorAttachments[0].loadAction = .clear; rp.colorAttachments[0].clearColor = MTLClearColor(red: 4294967295, green: 4294967295, blue: 0, alpha: 0); rp.colorAttachments[0].storeAction = .store
+      cb.makeRenderCommandEncoder(descriptor: rp)!.endEncoding(); cb.commit(); cb.waitUntilCompleted()
+    }
+    let fc = MTLFunctionConstantValues(); var g = false, d = false; fc.setConstantValue(&g, type: .bool, index: 0); fc.setConstantValue(&d, type: .bool, index: 1)
+    shadePSOc = try device.makeComputePipelineState(function: try r.lib.makeFunction(name: "rasterShade", constantValues: fc))
+    reflFence = device.makeFence()
+    reflCube = c
+    log("반사 큐브 \(N)² (\(RasterRenderer.reflEvery) 장에 한 면, 거리 큐브로 광선 찾기)")
+  }
+
+  // 면 f 를 카메라 자리에서 그림: 가시성 (불투명 + 임포스터) -> rasterShade (SSR / GTAO 끔, 대기 원근은 화소마다) -> 거리
+  func encodeReflFace(_ cb: MTLCommandBuffer, cam: Camera, list: MTLBuffer, lp: UnsafeMutablePointer<UInt32>, off: inout Int) {
+    guard let cube = reflCube else { return }
+    let N = cube.width, f = Int((r.frame / UInt32(RasterRenderer.reflEvery)) % 6)
+    if off + r.world.instanceCount + 64 > list.length / 4 { return }   // 목록 버퍼가 모자라면 이번 장은 건너뜀
+    let t0 = Date()
+    // 면 기준 (cubeDir 과 같은 규약): 앞, 오른쪽 (u 증가), 위 (v 증가)
+    let F: [(SIMD3<Float>, SIMD3<Float>, SIMD3<Float>)] = [(SIMD3(1, 0, 0), SIMD3(0, 0, -1), SIMD3(0, 1, 0)), (SIMD3(-1, 0, 0), SIMD3(0, 0, 1), SIMD3(0, 1, 0)), (SIMD3(0, 1, 0), SIMD3(1, 0, 0), SIMD3(0, 0, -1)),
+                                                     (SIMD3(0, -1, 0), SIMD3(1, 0, 0), SIMD3(0, 0, 1)), (SIMD3(0, 0, 1), SIMD3(1, 0, 0), SIMD3(0, 1, 0)), (SIMD3(0, 0, -1), SIMD3(-1, 0, 0), SIMD3(0, 1, 0))]
+    let (fw, rt, up) = F[f], e = cam.pos
+    let view = simd_float4x4(columns: (SIMD4(rt.x, up.x, -fw.x, 0), SIMD4(rt.y, up.y, -fw.y, 0), SIMD4(rt.z, up.z, -fw.z, 0), SIMD4(-dot(rt, e), -dot(up, e), dot(fw, e), 1)))
+    let proj = perspectiveReversedInfinite(fovY: .pi / 2, aspect: 1, near: 0.05), vp = proj * view
+    var batches = [Batch]()
+    cull(planes: RasterRenderer.planes(vp), cam: e, pixAngle: 2 / Float(N), list: lp, off: &off, lodBias: 0, cullScale: 2, out: &batches)
+    do {
+      let rp = MTLRenderPassDescriptor()
+      rp.colorAttachments[0].texture = visF; rp.colorAttachments[0].loadAction = .clear; rp.colorAttachments[0].clearColor = MTLClearColor(red: 4294967295, green: 4294967295, blue: 0, alpha: 0); rp.colorAttachments[0].storeAction = .store
+      rp.depthAttachment.texture = depthF; rp.depthAttachment.loadAction = .clear; rp.depthAttachment.clearDepth = 0; rp.depthAttachment.storeAction = .store
+      let en = cb.makeRenderCommandEncoder(descriptor: rp)!
+      en.setRenderPipelineState(visPSO); en.setDepthStencilState(dsWrite); en.setCullMode(.none)
+      en.setVertexBuffer(r.world.posBuf, offset: 0, index: 0); en.setVertexBuffer(r.world.xfBuf, offset: 0, index: 1); en.setVertexBuffer(list, offset: 0, index: 2)
+      var V = vp; en.setVertexBytes(&V, length: 64, index: 3)
+      _ = encodeDraws(en, batches, glass: false, frag: true)
+      encodeImpostors(en, batches, shadow: false, pass: ImpPassC(vp: vp, camPos: SIMD4(e, 0), dirL: .zero), back: visPSO)
+      en.endEncoding()
+    }
+    var Uc = r.U
+    Uc.camPos = SIMD4(e, 1); Uc.camRight = SIMD4(rt, 1); Uc.camUp = SIMD4(up, r.U.camUp.w); Uc.camFwd = SIMD4(fw, r.U.camFwd.w)
+    Uc.viewProj = vp; Uc.prevViewProj = vp; Uc.jitter = .zero; Uc.size = SIMD2(UInt32(N), UInt32(N)); Uc.extra.x = 1
+    Uc.flags |= (64 << 8)   // 대기 원근: froxel LUT 은 본 카메라 화면 기준이라 화소마다 적분
+    var Rc = RS; Rc.tune2.z = 0; Rc.tune2.w = 0; Rc.reflC = SIMD4(e, 0);   /* w = 0: 면을 그릴 땐 큐브를 안 읽음 (되먹임 없음), xyz = 거리 재는 가운데 */ Rc.vpJ = vp; Rc.invVpJ = vp.inverse; Rc.view = view; Rc.projP = SIMD4(1, 1, 0.05, RS.projP.w)
+    let en = cb.makeComputeCommandEncoder()!
+    bindShade(en, Uc: &Uc, R: &Rc, vis: visF, gvis: gvisF, depth: depthF, color: reflFace[f], motion: motF, aux: auxF, ao: aoF)
+    en.setComputePipelineState(shadePSOc)
+    en.dispatchThreads(MTLSize(width: N, height: N, depth: 1), threadsPerThreadgroup: MTLSize(width: 8, height: 8, depth: 1))
+    en.setComputePipelineState(reflDistPSO); en.setBytes(&Rc, length: MemoryLayout<RShade>.stride, index: 13); en.setTexture(depthF, index: 0); en.setTexture(reflDFace[f], index: 1)
+    en.dispatchThreads(MTLSize(width: N, height: N, depth: 1), threadsPerThreadgroup: MTLSize(width: 8, height: 8, depth: 1))
+    if let fe = reflFence { en.updateFence(fe) }
+    en.endEncoding()
+    let bl = cb.makeBlitCommandEncoder()!; if let fe = reflFence { bl.waitForFence(fe) }; bl.generateMipmaps(for: cube); bl.endEncoding()
+    reflDone += 1; reflCenter = e
+    reflMs = Date().timeIntervalSince(t0) * 1000
+  }
+
   static func hemiOctDec(_ uv: SIMD2<Float>) -> SIMD3<Float> { let p = uv * 2 - 1; let qx = (p.x + p.y) * 0.5, qz = (p.x - p.y) * 0.5; return normalize(SIMD3(qx, 1 - abs(qx) - abs(qz), qz)) }
 
   func loadProbes(_ root: URL) {
@@ -758,20 +839,9 @@ final class RasterRenderer {
         e.dispatchThreads(MTLSize(width: aoTex.width, height: aoTex.height, depth: 1), threadsPerThreadgroup: MTLSize(width: 8, height: 8, depth: 1))
       }
       e.memoryBarrier(scope: .buffers); e.memoryBarrier(scope: .textures)
+      RS.reflC = reflCube != nil && reflDone >= 6 && !RasterRenderer.reflNoTrace ? SIMD4(reflCenter, 1) : .zero
+      bindShade(e, Uc: &Uc, R: &RS, vis: vis, gvis: gvis, depth: r.depth, color: r.color, motion: r.motion, aux: auxTex, ao: aoTex)
       e.setComputePipelineState(shadePSO)
-      e.setBytes(&Uc, length: MemoryLayout<Uniforms>.stride, index: 0)
-      let W = r.world
-      e.setBuffer(W.instBuf, offset: 0, index: 2); e.setBuffer(W.subBuf, offset: 0, index: 3); e.setBuffer(W.matBuf, offset: 0, index: 4)
-      e.setBuffer(W.idxBuf, offset: 0, index: 5); e.setBuffer(W.posBuf, offset: 0, index: 6); e.setBuffer(W.attrBuf, offset: 0, index: 7)
-      if let tl = r.texLib, let b = tl.buf { e.setBuffer(b, offset: 0, index: 8); e.useResources(tl.textures, usage: .read) } else { e.setBuffer(W.matBuf, offset: 0, index: 8) }
-      e.setBuffer(r.classMats ?? W.matBuf, offset: 0, index: 9); e.setBuffer(r.lampBuf ?? W.matBuf, offset: 0, index: 11)
-      e.setBuffer(W.xfBuf, offset: 0, index: 12); e.setBytes(&RS, length: MemoryLayout<RShade>.stride, index: 13); e.setBuffer(skyBuf, offset: 0, index: 14); e.setBuffer(W.prevXfBuf ?? W.xfBuf, offset: 0, index: 16); e.setBuffer(tabBuf, offset: 0, index: 15)
-      e.setTexture(r.transLUT, index: 0); e.setTexture(r.msLUT, index: 1); e.setTexture(r.skyLUT, index: 2); e.setTexture(r.color, index: 3); e.setTexture(r.motion, index: 5)
-      e.setTexture(r.classMap ?? r.transLUT, index: 11); e.setTexture(r.tintMap ?? r.transLUT, index: 12)
-      e.setTexture(vis, index: 13); e.setTexture(gvis, index: 15); e.setTexture(shadowTex, index: 16)
-      e.setTexture(probeV, index: 17); e.setTexture(probeA, index: 18); e.setTexture(probeB, index: 19); e.setTexture(probeV2, index: 20); e.setTexture(probeV3, index: 21); e.setTexture(skyIrr, index: 22)
-      e.setTexture(r.depth, index: 23); e.setTexture(scaler != nil && !RasterRenderer.ssrLow ? r.output : prevColor, index: 24);   /* 12-05 밤: SSR 은 앞 장 MetalFX 출력 (화면 해상도, 지터 없음) 에서 읽음. 렌더 해상도 앞 장이면 물 반사가 흐렸음 (고주파 PT 의 1/3) */ e.setTexture(aoTex, index: 25); e.setTexture(skyRad, index: 26); e.setTexture(probeV4, index: 27); e.setTexture(probeV5, index: 28); e.setTexture(impA, index: 29); e.setTexture(impN, index: 30)
-      e.setTexture(apIns, index: 4); e.setTexture(apTr, index: 6); e.setTexture(probeK1, index: 7); e.setTexture(probeK2, index: 8); e.setTexture(auxTex, index: 9)
       e.dispatchThreads(MTLSize(width: r.renderSize.x, height: r.renderSize.y, depth: 1), threadsPerThreadgroup: MTLSize(width: 8, height: 8, depth: 1))
       if ProcessInfo.processInfo.environment["CAU_NOGLASS"] != "1" {   // 유리 / 물 한 겹 (rasterShade 가 쓴 color / aux 위에)
         e.memoryBarrier(scope: .textures)
@@ -781,6 +851,7 @@ final class RasterRenderer {
       e.endEncoding()
     }
     if scaler == nil || RasterRenderer.ssrLow { let bl = cb.makeBlitCommandEncoder()!; bl.copy(from: r.color, to: prevColor); bl.endEncoding() }   // 다음 프레임 SSR 용 (MetalFX 없을 때만)
+    if reflCube != nil && r.frame % UInt32(RasterRenderer.reflEvery) == 0 { encodeReflFace(cb, cam: cam, list: list, lp: lp, off: &off) }   // 12-06 반사 큐브 한 면 (다음 장부터 씀)
     split(2)
     // MetalFX 시간 확대 -> r.output
     if let sc = scaler {
@@ -792,6 +863,24 @@ final class RasterRenderer {
     }
     if r.profSplit { cb.commit(); cb.waitUntilCompleted(); profT[3] = (cb.gpuEndTime - cb.gpuStartTime) * 1000 }
     stats.inst = off
+  }
+
+  // 셰이딩 커널 묶음 (rasterShade / rasterGlass 같은 자리). 본 화면과 반사 큐브 면이 같이 씀
+  func bindShade(_ e: MTLComputeCommandEncoder, Uc: inout Uniforms, R: inout RShade, vis: MTLTexture, gvis: MTLTexture, depth: MTLTexture, color: MTLTexture, motion: MTLTexture, aux: MTLTexture, ao: MTLTexture) {
+    e.setBytes(&Uc, length: MemoryLayout<Uniforms>.stride, index: 0)
+    let W = r.world
+    e.setBuffer(W.instBuf, offset: 0, index: 2); e.setBuffer(W.subBuf, offset: 0, index: 3); e.setBuffer(W.matBuf, offset: 0, index: 4)
+    e.setBuffer(W.idxBuf, offset: 0, index: 5); e.setBuffer(W.posBuf, offset: 0, index: 6); e.setBuffer(W.attrBuf, offset: 0, index: 7)
+    if let tl = r.texLib, let b = tl.buf { e.setBuffer(b, offset: 0, index: 8); e.useResources(tl.textures, usage: .read) } else { e.setBuffer(W.matBuf, offset: 0, index: 8) }
+    e.setBuffer(r.classMats ?? W.matBuf, offset: 0, index: 9); e.setBuffer(r.lampBuf ?? W.matBuf, offset: 0, index: 11)
+    e.setBuffer(W.xfBuf, offset: 0, index: 12); e.setBytes(&R, length: MemoryLayout<RShade>.stride, index: 13); e.setBuffer(skyBuf, offset: 0, index: 14); e.setBuffer(W.prevXfBuf ?? W.xfBuf, offset: 0, index: 16); e.setBuffer(tabBuf, offset: 0, index: 15)
+    e.setTexture(r.transLUT, index: 0); e.setTexture(r.msLUT, index: 1); e.setTexture(r.skyLUT, index: 2); e.setTexture(color, index: 3); e.setTexture(motion, index: 5)
+    e.setTexture(r.classMap ?? r.transLUT, index: 11); e.setTexture(r.tintMap ?? r.transLUT, index: 12)
+    e.setTexture(vis, index: 13); e.setTexture(gvis, index: 15); e.setTexture(shadowTex, index: 16)
+    e.setTexture(probeV, index: 17); e.setTexture(probeA, index: 18); e.setTexture(probeB, index: 19); e.setTexture(probeV2, index: 20); e.setTexture(probeV3, index: 21); e.setTexture(skyIrr, index: 22)
+    e.setTexture(depth, index: 23); e.setTexture(scaler != nil && !RasterRenderer.ssrLow ? r.output : prevColor, index: 24);   /* 12-05 밤: SSR 은 앞 장 MetalFX 출력 (화면 해상도, 지터 없음) 에서 읽음. 렌더 해상도 앞 장이면 물 반사가 흐렸음 (고주파 PT 의 1/3) */ e.setTexture(ao, index: 25); e.setTexture(skyRad, index: 26); e.setTexture(probeV4, index: 27); e.setTexture(probeV5, index: 28); e.setTexture(impA, index: 29); e.setTexture(impN, index: 30)
+    e.setTexture(apIns, index: 4); e.setTexture(apTr, index: 6); e.setTexture(probeK1, index: 7); e.setTexture(probeK2, index: 8); e.setTexture(aux, index: 9)
+    e.setTexture(reflCube ?? skyRad, index: 10); e.setTexture(reflCube != nil ? reflDist : skyRad, index: 14)   // 12-06 반사 큐브 + 거리
   }
 
   func setCascade(_ c: Int, _ vp: simd_float4x4, _ info: SIMD4<Float>) {
