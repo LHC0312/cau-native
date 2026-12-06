@@ -59,6 +59,7 @@ struct RShade {
   float4x4 invVpJ;
   float4x4 view;
   float4 projP;           // x = P00, y = P11, z = near, w = GTAO 반지름 (m)
+  float4 reflC;           // 12-06 반사 큐브: xyz = 가운데, w = 씀
   float4 tune3;           // x = 잎 그림자 법선 밀기 (텍셀 배수), y = 잎 깊이 치우침 배수, z = 그림자 깊이 치우침 (m), w = 하드웨어 기울기 치우침 상한 (텍셀)
 };
 
@@ -134,6 +135,56 @@ inline float4 ssrTrace(constant RShade &R, constant Uniforms &U, depth2d<float, 
   float2 e = min(uv, 1 - uv); float fade = saturate(min(e.x, e.y) * 12.0f) * saturate(1.5f - dot(r, normalize(hp - U.camPos.xyz)) * 0.5f);
   constexpr sampler ls(filter::linear, address::clamp_to_edge);
   return float4(prevC.sample(ls, uv).rgb, fade);
+}
+
+// --- 12-06 반사 큐브 (카메라 자리, 한 장에 한 면) + 거리 큐브: 반사 광선을 따라 걸으며 큐브 가운데에서 본 그 방향 거리와 비교 (Szirmay-Kalos et al. 2005 거리 임포스터),
+//  넘는 곳을 할선으로 다듬어 그 점 방향의 색. 못 맞히면 (하늘 / 먼 것) 광선 방향 그대로. 두께 시험: 크게 넘으면 가린 것 뒤를 지나는 것으로 보고 계속 ---
+kernel void reflDistK(constant RShade &R [[buffer(13)]], depth2d<float, access::read> D [[texture(0)]], texture2d<float, access::write> out [[texture(1)]], uint2 gid [[thread_position_in_grid]]) {
+  uint2 sz = uint2(D.get_width(), D.get_height()); if (gid.x >= sz.x || gid.y >= sz.y) return;
+  float d = D.read(gid); float dist = 60000.0f;
+  if (d > 0) { float2 uv = (float2(gid) + 0.5f) / float2(sz); dist = min(length(depthWorld(R, uv, d) - R.reflC.xyz), 60000.0f); }
+  out.write(float4(dist), gid);
+}
+constant bool kGlassLayer [[function_constant(0)]];   // 12-05 밤: 시험 / 나눔용 (유리 / 물 층 코드를 빼고 컴파일)
+constant bool kReflBilin0 [[function_constant(2)]];   // 12-06 반사 거리 쌍선형 (CAU_REFLBILIN=0 = 가장 가까운 텍셀)
+constant float kReflJit0 [[function_constant(3)]];  // 12-06 반사 색 조회 흔들기 세기 (텍셀, 0 = 끔)
+constant bool kReflBilin = is_function_constant_defined(kReflBilin0) ? kReflBilin0 : true;
+constant float kReflJit = is_function_constant_defined(kReflJit0) ? kReflJit0 : 1.0f;
+constant int kReflIter0 [[function_constant(4)]];
+constant int kReflIter = is_function_constant_defined(kReflIter0) ? kReflIter0 : 12;   // 12-06 할선 횟수 (CAU_REFLITER)
+// 거리 읽기: 이어진 면은 쌍선형 (가장 가까운 텍셀이면 맞은 거리가 계단으로 움직여 비친 건물 가장자리가 계단짐), 앞 / 뒤 경계 (네 텍셀 차가 큼) 는 섞지 않고 가까운 쪽
+inline float reflDistAt(texturecube<float> Dc, float3 d) {
+  constexpr sampler ls(filter::linear, address::clamp_to_edge); constexpr sampler ns(filter::nearest, address::clamp_to_edge);
+  if (!kReflBilin) return Dc.sample(ns, d).r;
+  float4 g = Dc.gather(ns, d); float mn = min(min(g.x, g.y), min(g.z, g.w)), mx = max(max(g.x, g.y), max(g.z, g.w));
+  return mx - mn > 0.08f * mn + 0.25f ? mn : Dc.sample(ls, d).r;
+}
+// jit: 화소 / 장마다 다른 -0.5~0.5 (텍셀 단위) -> 색 조회를 텍셀 안에서 흔들어 MetalFX 가 장 사이로 모아 128² 계단을 풀게 함
+inline float4 reflCubeTrace(constant RShade &R, texturecube<float> C, texturecube<float> Dc, float3 p, float3 r, float rough, float2 jit) {
+  constexpr sampler ls(filter::linear, mip_filter::linear, address::clamp_to_edge);
+  float3 c = R.reflC.xyz; float lod = clamp(rough * 14.0f, 0.0f, 6.0f);
+  float tx = 2.0f / float(C.get_width());   // 큐브 텍셀 각 (가운데)
+  auto jd = [&](float3 d) { float3 u, v; basis(normalize(d), u, v); return d + (u * jit.x + v * jit.y) * (tx * length(d)); };
+  float tPrev = 0, fPrev = -1, tLast = 0;
+  float t = 0.35f;
+  for (int k = 0; k < 14; k++) {
+    float3 x = p + r * t, d = x - c; float l = length(d); float fv = l - reflDistAt(Dc, d);
+    if (fv > 0) {
+      if (fv < (t - tLast) + 0.5f) {   // 이번 걸음 안에서 면을 넘음 = 맞음 -> 할선으로 다듬음 (더 크게 넘으면 큐브 가운데에서 보이는 앞 물체 뒤를 지나는 것)
+        float a = tPrev, b = t, fa = fPrev, fb = fv;
+        // 할선 (Illinois: 한쪽만 계속 바뀌면 다른 쪽 값을 반으로) 12 번 (유리 영역 ꟻLIP 2 번 0.263, 6 번 0.259, 12 번 0.250). 두 번이면 걸음 칸 (최대 0.6 t) 안에서 덜 수렴해 유리판마다 비친 높이가 어긋났음
+        int side = 0;
+        for (int j = 0; j < kReflIter; j++) { float m = b - fb * (b - a) / (fb - fa); float3 dm = p + r * m - c; float fm = length(dm) - reflDistAt(Dc, dm);
+          if (fm > 0) { b = m; fb = fm; if (side == 1) fa *= 0.5f; side = 1; } else { a = m; fa = fm; if (side == -1) fb *= 0.5f; side = -1; } }
+        return float4(C.sample(ls, jd(p + r * b - c), level(lod)).rgb, 1);
+      }
+    } else { tPrev = t; fPrev = fv; }
+    tLast = t; t *= 1.6f;
+  }
+  // 못 맞힘: 끝점 (약 160 m) 방향을 큐브 가운데에서 봐도 멀리 트였으면 그 색 (하늘 / 먼 것), 앞 물체에 가렸으면 큐브에 없는 정보 -> 쓰지 않음 (하늘 큐브 / SSR 그대로)
+  float3 de = p + r * tLast - c; float le = length(de);
+  if (reflDistAt(Dc, de) > 0.6f * le) return float4(C.sample(ls, jd(de), level(lod)).rgb, 1);
+  return 0;
 }
 
 // 하늘빛 SH (L2, 9 x rgb) + 수평면 해 조도 + 수평면 하늘 조도. 해가 바뀔 때 GPU 가 다시 셈 (skySH 커널)
@@ -261,6 +312,22 @@ inline float sunShadow(constant RShade &R, depth2d_array<float> SM, float3 p, fl
       sh = mix(sh, s2, (e - 0.85f) / 0.12f);
     }
     return sh;
+  }
+  return 1;
+}
+
+// 12-06 화면 공간 해 그림자 (Bend Studio, SIGGRAPH 2023 의 단순판): 잎 화소에서 해 쪽으로 2 m 를 8 걸음, 깊이 버퍼에 앞에 있는 면 (두께 0.5 m 안) 이 있으면 그림자.
+//  중간~먼 수관은 그림자 지도 텍셀 (캐스케이드 1 = 5.5 cm, 2 = 21 cm) 이 잎보다 굵어 수관 속 잎이 해를 너무 받음 (연못 수관 선형 1.35 배)
+inline float leafSSS(constant RShade &R, depth2d<float, access::read> D, float3 p, float3 sunD, float dith) {
+  uint2 sz = uint2(D.get_width(), D.get_height());
+  float4 c0 = R.vpJ * float4(p, 1), cs = R.vpJ * float4(sunD, 0);
+  for (int k = 0; k < 8; k++) {
+    float t = (float(k) + dith) * 0.25f;
+    float4 c = c0 + cs * t; if (c.w <= 0.05f) break;
+    float2 uv = float2(c.x / c.w * 0.5f + 0.5f, 0.5f - c.y / c.w * 0.5f); if (any(uv < 0) || any(uv > 1)) break;
+    float sd = D.read(uint2(uv * float2(sz))); if (sd <= 0) continue;
+    float gap = c.w - R.projP.z / sd;   // 광선 점이 깊이 면보다 얼마나 뒤
+    if (gap > 0.02f + 0.004f * c.w && gap < 0.5f) return 0;
   }
   return 1;
 }
@@ -428,7 +495,7 @@ kernel void impBake(uint2 gid [[thread_position_in_grid]], constant Uniforms &U 
   outN.write(float4(n * 0.5f + 0.5f, (s.flags & F_LEAF) ? 1.0f : 0.0f), gid, slot);
 }
 
-constant bool kGlassLayer [[function_constant(0)]];   // 12-05 밤: 시험 / 나눔용 (유리 / 물 층 코드를 빼고 컴파일)
+   // 12-05 밤: 시험 / 나눔용 (유리 / 물 층 코드를 빼고 컴파일)
 constant bool kDebugOut [[function_constant(1)]];   // 측정 출력 (CAU_DBG) 코드
 kernel void rasterShade(uint2 gid [[thread_position_in_grid]],
                         constant Uniforms &U [[buffer(0)]],
@@ -442,7 +509,8 @@ kernel void rasterShade(uint2 gid [[thread_position_in_grid]],
                         texture2d<uint, access::read> vis [[texture(13)]], texture2d<uint, access::read> gvis [[texture(15)]],
                         depth2d_array<float> shadowMap [[texture(16)]], texture3d<float> probeV [[texture(17)]], texture3d<float> probeA [[texture(18)]], texture2d<float> probeB [[texture(19)]], texture3d<float> probeV2 [[texture(20)]], texture3d<float> probeV3 [[texture(21)]], texturecube<float> skyIrr [[texture(22)]],
                         depth2d<float, access::read> depthT [[texture(23)]], texture2d<float> prevC [[texture(24)]], texture2d<float> aoT [[texture(25)]], texturecube<float> skyRad [[texture(26)]], texture3d<float> probeV4 [[texture(27)]], texture3d<float> probeV5 [[texture(28)]],
-                        texture2d_array<float> impA [[texture(29)]], texture2d_array<float> impN [[texture(30)]], texture3d<float> apIns [[texture(4)]], texture3d<float> apTr [[texture(6)]], texture3d<uint> probeK1 [[texture(7)]], texture3d<uint> probeK2 [[texture(8)]], texture2d<float, access::write> outAux [[texture(9)]]) {
+                        texture2d_array<float> impA [[texture(29)]], texture2d_array<float> impN [[texture(30)]], texture3d<float> apIns [[texture(4)]], texture3d<float> apTr [[texture(6)]], texture3d<uint> probeK1 [[texture(7)]], texture3d<uint> probeK2 [[texture(8)]], texture2d<float, access::write> outAux [[texture(9)]],
+                        texturecube<float> reflCube [[texture(10)]], texturecube<float> reflDist [[texture(14)]]) {
   if (gid.x >= U.size.x || gid.y >= U.size.y) return;
   RScene S{insts, subs, mats, indices, pos, attrs, texsets, lamps, classMats, classMap, tintMap, U.night.x > 0 ? float2(U.night.z, U.night.w) : float2(0), int(U.camUp.w), (U.flags >> 8)};
   float2 ndc = ((float2(gid) + 0.5f + U.jitter) / float2(U.size)) * 2 - 1; ndc.y = -ndc.y;
@@ -518,6 +586,7 @@ kernel void rasterShade(uint2 gid [[thread_position_in_grid]],
     if (sunD.y > -0.02f) {
       float3 nsh = dot(s.ng, sunD) > 0 ? s.ng : -s.ng;
       sh = sunShadow(R, shadowMap, s.p, nsh, sunD, dith * 6.2832f, (s.flags & F_LEAF) ? float3(R.tune3.x, 0.25f, R.tune3.y) : float3(1.5f, 0.5f, 1.0f)) * cloudShadow(U, s.p, sunD);
+      if ((s.flags & F_LEAF) && sh > 0.02f && !(pf & 1024u)) sh *= leafSSS(R, depthT, s.p + s.ng * 0.02f, sunD, dith);   // 12-06 잎 화면 공간 해 그림자 (시험 1024 = 끔)
       if (dbgm != 12u && dbgm != 13u && !((pf & 131072u) && dot(s.ng, sunD) < 0)) L += evalBRDF(s, lb, v, sunD) * sunE * sh;   /* 시험 131072: 해 투과 끔 */
     }
     // 하늘 / 되비침 (프로브 가림)
@@ -596,6 +665,10 @@ kernel void rasterShade(uint2 gid [[thread_position_in_grid]],
       float3 spec = envBRDF(lb.f0, s.rough, NoV);
       if (s.flags & F_COAT) spec += F_Schlick(float3(0.04f), NoV);
       float wS = saturate((0.35f - s.rough) / 0.15f);
+      if (R.reflC.w > 0.5f && s.rough < 0.35f && luminance(spec) * wS > 0.02f) {   // 12-06 반사 큐브 (SSR 이 못 맞힌 곳 = 화면 밖). 가림은 큐브 안 실제 형상이 맡고 GTAO 몫만 곱함. CAU_REFLN=0 = 끔
+        float soA = saturate(pow(NoV + ao, exp2(-16.0f * s.rough - 1.0f)) - 1 + ao);
+        float4 rc = reflCubeTrace(R, reflCube, reflDist, s.p + s.ng * 0.02f, r, s.rough, (float2(float((hh >> 10) & 1023u), float((hh >> 20) & 1023u)) / 1023.0f - 0.5f) * kReflJit); Ls = mix(Ls, rc.rgb * soA, wS * rc.a);
+      }
       if (s.rough < 0.35f && (luminance(spec) * wS > 0.02f || ((U.flags >> 8) & 128u))) { float4 sr = ssrTrace(R, U, depthT, prevC, s.p + s.ng * 0.02f, r, dith); Ls = mix(Ls, sr.rgb, sr.a * wS); }   // 매끈한 면: 화면 공간 반사. 12-05 밤: 반사 몫 (정반사 알베도 x 섞는 몫) 이 2 % 밑이면 안 쏨 (M1 SSR 4.1 ms 의 대부분이 거의 안 보이는 화소). 시험 128 = 다 쏨
       if (!(pf & 16384u)) L += spec * Ls;
       { uint dg = (U.flags >> 4) & 15u; if (dg == 7u || dg == 8u) dbgSpec = dg == 7u ? float3(luminance(spec), so, s.rough) : float3(luminance(Ls / max(so, 1e-4f)), luminance(spec * Ls), luminance(Ed) * luminance(lb.diff) / PI); }   /* 12-05 측정 7 / 8: 주변 정반사 성분 */   // 시험 16384: 주변 정반사 끔
@@ -659,7 +732,7 @@ kernel void rasterGlass(uint2 gid [[thread_position_in_grid]],
                         texture2d<uint, access::read> gvis [[texture(15)]], depth2d_array<float> shadowMap [[texture(16)]], texture2d<float> probeB [[texture(19)]],
                         depth2d<float, access::read> depthT [[texture(23)]], texture2d<float> prevC [[texture(24)]], texturecube<float> skyRad [[texture(26)]],
                         texture3d<float> apIns [[texture(4)]], texture3d<float> apTr [[texture(6)]], texture3d<uint> probeK1 [[texture(7)]], texture3d<uint> probeK2 [[texture(8)]],
-                        texture2d<float, access::read> aux [[texture(9)]]) {
+                        texture2d<float, access::read> aux [[texture(9)]], texturecube<float> reflCube [[texture(10)]], texturecube<float> reflDist [[texture(14)]]) {
   if (gid.x >= U.size.x || gid.y >= U.size.y) return;
   uint2 gv = gvis.read(gid).xy; if (gv.x == 0xFFFFFFFFu) return;
   RScene S{insts, subs, mats, indices, pos, attrs, texsets, lamps, classMats, classMap, tintMap, U.night.x > 0 ? float2(U.night.z, U.night.w) : float2(0), int(U.camUp.w), (U.flags >> 8)};
@@ -681,6 +754,7 @@ kernel void rasterGlass(uint2 gid [[thread_position_in_grid]],
   float so = gp.w > 0 ? mix(1.0f, saturate(visCos(gp, r) / max((1 + r.y) * 0.5f, 0.05f)), R.tune2.x) : 1.0f;
   constexpr sampler cs3(filter::linear);
   float3 Lr = r.y > 0 ? mix(occE / PI, skyRad.sample(cs3, rr).rgb, so) : occE / PI;
+  if (R.reflC.w > 0.5f) { float4 rc = reflCubeTrace(R, reflCube, reflDist, gs.p + gs.ng * 0.02f, r, gs.rough, (float2(float((hh >> 10) & 1023u), float((hh >> 20) & 1023u)) / 1023.0f - 0.5f) * kReflJit); Lr = mix(Lr, rc.rgb, rc.a); }   // 12-06 반사 큐브 (CAU_REFLN=0 = 끔)
   float RfE = (gs.flags & F_WATER) ? F_Dielectric(c, 1.0f / 1.333f) : 1.0f;   // 물은 반사 몫 (프레넬) 이 2 % 밑이면 SSR 안 쏨. 시험 128 = 다 쏨
   float4 sr = (RfE > 0.02f || ((U.flags >> 8) & 128u)) ? ssrTrace(R, U, depthT, prevC, gs.p + gs.ng * 0.02f, r, dith) : float4(0); Lr = mix(Lr, sr.rgb, sr.a);
   if (((U.flags >> 4) & 15u) == 10u) { color.write(float4(float3(sr.a, (gs.flags & F_WATER) ? 1.0f : 0.0f, F_Dielectric(c, 1.0f / 1.333f)) * 16, 1), gid); return; }   // 측정: SSR 맞음 / 물 / 프레넬

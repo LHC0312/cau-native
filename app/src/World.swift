@@ -245,7 +245,7 @@ final class World {
       }
       rm.finish(B, objFirst: objFirst, objSub: objSub, subs: &subs)
       // 12-05 나무 임포스터 굽기용: 원형마다 물체 틀 그대로 (단위 행렬) 인스턴스 하나 (그리기 목록 / TLAS 에는 안 들어감)
-      for r in rm.objs where r.name.hasPrefix("tree|") && r.count > 1 {
+      for r in rm.objs where RasterPrep.impostorable(r.name) && r.count > 1 {   // 12-06: 화단 덩이도 (먼 것이 마지막 LOD 에서 화소당 삼각형 2~8 개)
         guard let oi = B.objs.firstIndex(where: { $0.name == r.name && $0.geo == r.geo }) else { continue }
         r.impInst = raws.count
         raws.append(RawInstance(m: (1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0), options: 0, mask: 0x01, iftOffset: 0, asIndex: 0)); instToTL.append(-1)
