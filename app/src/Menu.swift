@@ -73,6 +73,11 @@ final class MenuOverlay: NSView {
       views.append(row("가시거리 (km)", slider(Double(g.r.sky.visibilityKm), 3, 80, 14)))
       views.append(row("노출 보정 (EV)", slider(Double(g.r.exposureComp), -2, 2, 15)))
       views.append(row("성능 표시", seg(["끔", "켬"], g.hud.isHidden ? 0 : 1, 6)))
+      views.append(row("업데이트", seg(["자동", "알림만", "끔"], GameSettings.get("updateMode", 0), 8)))   // 12-06: 자동 = 뒤에서 받아 두고 다시 시작 / 끝낼 때 바꿈
+      let ul = label(Updater.shared.statusText, size: 12); updStatus = ul
+      let ub = NSButton(title: "지금 확인", target: self, action: #selector(checkUpdate)); ub.bezelStyle = .rounded
+      let us = NSStackView(views: [ub, ul]); us.orientation = .horizontal; us.spacing = 10
+      views.append(row("", us))
       views.append(button("뒤로", #selector(back)))
     case 2:
       views.append(label("조작법", size: 22, bold: true))
@@ -83,6 +88,7 @@ final class MenuOverlay: NSView {
       views.append(button("계속하기", #selector(resume)))
       views.append(button("설정", #selector(openSettings)))
       views.append(button("조작법", #selector(openControls)))
+      if case .ready(let v) = Updater.shared.state { views.append(button("업데이트 적용 (\(v), 다시 시작)", #selector(applyUpdate))) }
       views.append(button("끝내기", #selector(quit)))
     }
     let st = NSStackView(views: views); st.orientation = .vertical; st.alignment = .centerX; st.spacing = 12
@@ -97,6 +103,13 @@ final class MenuOverlay: NSView {
   @objc func openControls() { page = 2; build() }
   @objc func back() { page = 0; build() }
   @objc func quit() { NSApp.terminate(nil) }
+  var updStatus: NSTextField?
+  @objc func checkUpdate() { Updater.shared.check(manual: true); refreshUpdate() }
+  @objc func applyUpdate() { Updater.shared.install(relaunch: true); NSApp.terminate(nil) }
+  func refreshUpdate() {
+    updStatus?.stringValue = Updater.shared.statusText
+    if page == 0 { build() }   // 준비되면 '업데이트 적용' 단추가 생김
+  }
 
   @objc func segChanged(_ c: NSSegmentedControl) {
     guard let g = game else { return }
@@ -109,6 +122,7 @@ final class MenuOverlay: NSView {
     case 5: g.r.forceNight = [-1, 1, 0][i]; g.r.skyDirty = true; g.r.accumN = 0; GameSettings.set("night", g.r.forceNight)
     case 6: g.hud.isHidden = i == 0; GameSettings.set("hud", i == 1)
     case 7: GameSettings.set("renderer", i); log("렌더러 \(i == 1 ? "래스터" : "경로 추적") -> 다시 켜면 적용")
+    case 8: GameSettings.set("updateMode", i); if i == 0 { Updater.shared.check(manual: true) }; refreshUpdate()
     default: break
     }
     g.lastMove = CACurrentMediaTime()

@@ -128,7 +128,7 @@ final class GameView: NSView {
   }
 
   @objc func tick() {
-    if menuTest >= 0 && ticks == 90 {   // 시험: 메뉴 페이지를 열고 창 전체 (게임 화면 + 메뉴) 를 PNG 로 저장하고 끝냄 (--menutest 0/1/2)
+    if menuTest >= 0 && ticks >= 90 && pauseMenu == nil {   // 시험: 메뉴 페이지를 열고 창 전체 (게임 화면 + 메뉴) 를 PNG 로 저장하고 끝냄 (--menutest 0/1/2)
       openMenu(); pauseMenu?.page = menuTest; pauseMenu?.build(); ticks += 1
       DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [self] in
         let cv = window!.contentView!; let rep = cv.bitmapImageRepForCachingDisplay(in: cv.bounds)!; cv.cacheDisplay(in: cv.bounds, to: rep)
@@ -150,7 +150,7 @@ final class GameView: NSView {
     // 12-03: 멈추자마자 누적 날것 (1~수십 장) 을 보여 자글거렸음 (사용자 "조금이라도 멈추면 자글거려") -> 0.6 초는 노이즈 제거를 이어 깨끗한 화면을 만들고,
     //  그 뒤 누적하는 동안 그 화면을 그대로 보여 주다 누적 128 -> 512 장에서 천천히 섞어 기준 화질로 (노이즈 제거기가 없으면 옛 방식)
     let accumulate = r.raster == nil && (now - lastMove) > 0.6 && stillFrames > 20   // 래스터: 누적 없음
-    if r.raster != nil && stillFrames > 90 && !autoMove { return }   // 래스터: 1.5 초 멈추면 시간 확대가 다 모였으니 그리지 않음 (GPU 쉼)
+    if r.raster != nil && stillFrames > 90 && !autoMove && menuTest < 0 { return }   // 래스터: 1.5 초 멈추면 시간 확대가 다 모였으니 그리지 않음 (GPU 쉼)
     // 12-03 자동 해상도: 움직이는 동안 1.5 초마다 실제 그린 fps 를 재서 55 넘으면 렌더 배율 올림 (자글거림 줄임), 30 밑이면 내림. 상한 = maxScale (M3 이상 0.5, M1/M2 0.35)
     if accumulate || rendered < 150 || now - lastAdaptT > 3 { lastAdaptT = now; lastAdaptN = rendered }   // 시작 예열 (빛 캐시 / 노이즈 제거 첫 프레임) 은 뺌
     else if now - lastAdaptT > 1.5 {
@@ -313,6 +313,22 @@ final class GameView: NSView {
   override func keyUp(with e: NSEvent) { keys.remove(e.keyCode) }
   override func flagsChanged(with e: NSEvent) { if e.modifierFlags.contains(.shift) { keys.insert(56) } else { keys.remove(56) } }
   override func mouseDown(with e: NSEvent) { if pauseMenu == nil && !captured { captured = true; NSCursor.hide(); CGAssociateMouseAndMouseCursorPosition(0) } }
+  // 12-06: 업데이트 알림 (오른쪽 위 작은 글, 게임을 멈추지 않음)
+  var updLabel: NSTextField?
+  func updateBanner(_ st: Updater.State) {
+    if updLabel == nil {
+      let l = NSTextField(labelWithString: ""); l.textColor = .white; l.font = .systemFont(ofSize: 12, weight: .medium); l.alignment = .right
+      l.wantsLayer = true; l.layer?.backgroundColor = NSColor(white: 0, alpha: 0.45).cgColor; l.layer?.cornerRadius = 6
+      l.autoresizingMask = [.minXMargin, .minYMargin]; addSubview(l); updLabel = l
+    }
+    guard let l = updLabel else { return }
+    var t = ""
+    switch st { case .downloading, .verifying: t = "  새 판 " + Updater.shared.statusText + "  "; case .ready(let v): t = "  새 판 \(v) 준비됨 — Esc 메뉴에서 '업데이트 적용' (또는 끝낼 때 바뀜)  "; case .failed(let m): t = "  업데이트: \(m)  "; default: t = "" }
+    l.stringValue = t; l.isHidden = t.isEmpty; l.sizeToFit()
+    l.frame = NSRect(x: bounds.width - l.frame.width - 10, y: bounds.height - l.frame.height - 10, width: l.frame.width, height: l.frame.height)
+    if case .failed = st { DispatchQueue.main.asyncAfter(deadline: .now() + 8) { [weak self] in if case .failed = Updater.shared.state { self?.updLabel?.isHidden = true } } }
+    pauseMenu?.refreshUpdate()
+  }
   func release() { if captured { captured = false; NSCursor.unhide(); CGAssociateMouseAndMouseCursorPosition(1) } }
   override func mouseMoved(with e: NSEvent) { look(e) }
   override func mouseDragged(with e: NSEvent) { look(e) }
@@ -334,7 +350,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     window.title = World.raster ? "CAU — 래스터" : "CAU — 실시간 경로 추적"; window.contentView = v; window.acceptsMouseMovedEvents = true; window.center(); window.makeKeyAndOrderFront(nil)
     window.makeFirstResponder(v)
     NSApp.activate(ignoringOtherApps: true)
-    UpdateCheck.run()   // 12-04: 새 판 알림 (Update.swift)
+    Updater.shared.onChange = { [weak v] st in v?.updateBanner(st) }
+    Updater.shared.checkAtLaunch()   // 12-06: 자동 업데이트 (Update.swift)
   }
+  func applicationWillTerminate(_ n: Notification) { Updater.shared.install(relaunch: false) }   // 풀어 둔 새 판이 있으면 끝날 때 바꿈
   func applicationShouldTerminateAfterLastWindowClosed(_ s: NSApplication) -> Bool { true }
 }

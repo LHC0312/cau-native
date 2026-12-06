@@ -31,6 +31,21 @@ log(String(format: "GPU: %@, 하드웨어 광선 추적 %@, GPU 메모리 한도
 // 12-04 래스터 길 (Raster.swift): --raster 1 / CAU_RASTER=1 / 설정 "렌더러". 정하지 않으면 하드웨어 광선 추적 없는 칩 (M1 / M2) 만 래스터
 World.raster = arg("raster").map { $0 == "1" } ?? (ProcessInfo.processInfo.environment["CAU_RASTER"].map { $0 == "1" } ?? ((mode == "play" ? (UserDefaults.standard.object(forKey: "cau.renderer") as? Int).map { $0 == 1 } : nil) ?? !hwRT))
 if mode == "bakeprobes" { World.raster = false }
+// 12-06 자동 업데이트 시험 / 명령줄: cau update-test -> 확인, 받기, 확인, 풀어 두기를 끝까지 하고 바꾸기 (다시 켜지 않음). CAU_UPDATE_API / CAU_UPDATE_APP 로 가짜 릴리스 / 앱 자리
+if mode == "update-test" {
+  let U = Updater.shared
+  log("업데이트 시험: 앱 \(U.appURL.path), 판 \(U.myVersion ?? "없음"), 팀 \(U.myTeam ?? "없음"), 막힘 \(U.selfUpdateBlocker() ?? "없음")")
+  U.onChange = { st in log("  상태: \(U.statusText)") }
+  U.check(manual: true)
+  let t0 = Date()
+  while Date().timeIntervalSince(t0) < 900 {
+    RunLoop.main.run(until: Date().addingTimeInterval(0.5))
+    switch U.state { case .ready, .failed, .upToDate: break; default: continue }
+    break
+  }
+  if case .ready = U.state { U.install(relaunch: false); log("업데이트 시험: 바꾸는 도우미를 띄우고 끝냄") }
+  exit(0)
+}
 log("렌더러: " + (World.raster ? "래스터" : "경로 추적"))
 TreeGen.density = Float(arg("treedensity") ?? "0.5")!   // 12-03: 모든 기기 잎 / 솔잎 절반 (잎 하나를 키워 잎 넓이 같음). tw6 / 연못 같은 시점 차이 거의 없고 세계 GPU 5.5 -> 3.6 GB (사용자: "거의 차이가 없으면 이정도는 아예 줄이자"). --treedensity 1 = 옛 밀도
 if TreeGen.density != 1 { log(String(format: "잎 밀도 %.2f", TreeGen.density)) }
