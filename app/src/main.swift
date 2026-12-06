@@ -119,6 +119,14 @@ let world = try World(device: device, dir: root.appendingPathComponent(worldDir 
   }
   if mode == "cook" { log("cook 끝"); exit(0) }
 }
+if mode == "ids" {   // 12-06: cau ids --at x,z [--r 3] -> 그 둘레 인스턴스의 안정 ID (생성 결과가 바뀌어도 같은지 보는 디버그)
+  let v = (arg("at") ?? "-114,132").split(separator: ",").map { Float($0)! }; let r = Float(arg("r") ?? "3")!
+  log("ids: 자리 \(world.instXf.count), ID \(world.instIDs.count)")
+  var hits = [(Float, Int)]()
+  for (i, M) in world.instXf.enumerated() where i < world.instIDs.count { let d = simd_length(SIMD2(M.columns.3.x - v[0], M.columns.3.z - v[1])); if d < r { hits.append((d, i)) } }
+  for (d, i) in hits.sorted(by: { $0.0 < $1.0 }).prefix(40) { let M = world.instXf[i]; print(String(format: "%-50@ %016llx  (%.2f, %.2f, %.2f)  %.2f m", world.label(ofInstance: i), world.instIDs[i], M.columns.3.x, M.columns.3.y, M.columns.3.z, d)) }
+  exit(0)
+}
 log("세계: " + world.stats); log(world.upTimes); log("GPU MB 갈래: " + world.memInfo)
 if Double(world.gpuBytes) > 0.75 * Double(device.recommendedMaxWorkingSetSize) { log(String(format: "경고: 세계 GPU %.1f GB 가 이 기기 GPU 메모리 한도 %.1f GB 의 75 %% 를 넘음 (렌더 실패 / 흰 화면 위험)", Double(world.gpuBytes) / 1e9, Double(device.recommendedMaxWorkingSetSize) / 1e9)) }
 let R = try Renderer(device: device, queue: queue, world: world, shaderDir: root.appendingPathComponent("app/shaders"))

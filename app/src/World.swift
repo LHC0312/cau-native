@@ -45,6 +45,8 @@ final class World {
   var rmeta: RasterMeta?          // 물체별 인스턴스 범위, 칸 (큰 형상), 식물 LOD
   var xfBuf: MTLBuffer!           // 모든 인스턴스 물체 -> 세계 (RawInstance 배치, 래스터 꼭짓점 셰이더가 읽음)
   var subCount = 0
+  // 12-06 안정 ID (StableID.swift): 인스턴스 -> ID / 물체, ID -> 인스턴스
+  var instIDs = [UInt64](), instObj = [Int32](), idToInst = [UInt64: Int](), objNames = [String](), instXf = [simd_float4x4]()
 
   init(device: MTLDevice, dir: URL, queue: MTLCommandQueue, extra: (MeshBuilder, World) throws -> Void) throws {
     self.device = device
@@ -246,6 +248,8 @@ final class World {
     }
     subCount = subs.count
     instanceCount = raws.count
+    assignStableIDs(B, objFirst: objFirst)
+    instXf = B.objs.flatMap { $0.xforms }   // 인스턴스 자리 (디버그 / 고르기용, 물체 순서 = 인스턴스 순서)
     if ProcessInfo.processInfo.environment["CAU_INSTLIST"] == "1" { var i = 0; for o in B.objs { print("INST \(i) \(o.xforms.count) \(o.name)"); i += o.xforms.count } }   // 측정용: 인스턴스 번호 -> 물체 이름
     func buf<T>(_ a: [T]) -> MTLBuffer { a.withUnsafeBytes { device.makeBuffer(bytes: $0.baseAddress!, length: max($0.count, 16), options: .storageModeShared)! } }
     mlog += String(format: ", 버퍼 앞 %.2f", footGB())
