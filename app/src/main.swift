@@ -14,10 +14,16 @@ import simd
 //  (1.2 GB 배열이 발자국 3.3 GB, 비워도 안 줄어듦). malloc 은 시작할 때만 환경 변수를 읽으므로 MallocLargeCache=0 을 달고 자기를 다시 실행.
 //  M4 Pro 잼: 세계 짓기 끝 3.4 -> 2.4 GB, 최대 7.5 -> 5.3 GB. CAU_KEEPMALLOC=1 = 옛
 //  앱 (CAU.app) 은 Info.plist LSEnvironment 로 받음: 서명된 번들 안에서 자기 execv 는 M1 (macOS 27) 에서 바로 SIGKILL 이었음 -> 번들 밖 (bin/cau) 만 다시 실행
-if getenv("MallocLargeCache") == nil && getenv("CAU_KEEPMALLOC") == nil && Bundle.main.bundleURL.pathExtension != "app", let exe = Bundle.main.executablePath {
-  setenv("MallocLargeCache", "0", 1)
-  execv(exe, CommandLine.unsafeArgv)   // 돌아오면 실패 -> 그냥 이어감
+// 12-06 P1: 세계 짓기를 매번 같게 (안정 ID / 구운 팩의 전제). Swift 사전 / 집합의 해시 씨앗이 실행마다 달라 사전 순서에 기대는 생성기 결과가
+//  실행마다 달랐음 (꼭짓점 36.57 M vs 36.45 M) -> SWIFT_DETERMINISTIC_HASHING=1. 위 malloc 과 같은 길: 번들 밖은 두 변수를 달고 한 번 다시 실행,
+//  앱은 Info.plist LSEnvironment (tools/make_app.sh)
+if Bundle.main.bundleURL.pathExtension != "app", let exe = Bundle.main.executablePath {
+  var again = false
+  if getenv("SWIFT_DETERMINISTIC_HASHING") == nil { setenv("SWIFT_DETERMINISTIC_HASHING", "1", 1); again = true }
+  if getenv("MallocLargeCache") == nil && getenv("CAU_KEEPMALLOC") == nil { setenv("MallocLargeCache", "0", 1); again = true }
+  if again { execv(exe, CommandLine.unsafeArgv) }   // 돌아오면 실패 -> 그냥 이어감
 }
+if getenv("SWIFT_DETERMINISTIC_HASHING") == nil { log("주의: SWIFT_DETERMINISTIC_HASHING 없음 -> 세계가 실행마다 조금 다를 수 있음 (팩 안 씀)") }
 checkLayouts()
 let args = CommandLine.arguments
 func arg(_ k: String) -> String? { if let i = args.firstIndex(of: "--" + k), i + 1 < args.count { return args[i + 1] }; return nil }
@@ -54,6 +60,14 @@ let worldDir = arg("world")
 var classMapTex: MTLTexture? = nil
 var tintTex: MTLTexture? = nil
 let world = try World(device: device, dir: root.appendingPathComponent(worldDir ?? "data/none"), queue: queue) { B, W in
+  // 12-06 P1: 구운 세계 팩 (WorldPack.swift). 열쇠가 맞으면 생성기 대신 팩을 읽음, 아니면 지금처럼 짓고 팩을 새로 씀 (cau cook = 늘 짓고 쓰고 끝냄)
+  let packUse = worldDir == nil && WorldPack.argsEligible, packKey: String? = packUse && WorldPack.devTree ? WorldPack.fingerprint(treeDensity: TreeGen.density) : nil
+  if packUse && mode != "cook", let side = try WorldPack.read(WorldPack.path, key: packKey, into: B, texNames: texLib.names) {
+    Campus.ground = side.ground; Campus.bakedSurface = side.surface; Lamps.gpu = side.lamps
+    classMapTex = Campus.classTexture(device: device); tintTex = GroundTint.texture(device: device)
+    return
+  }
+  if packUse && !WorldPack.devTree { log("팩: 번들 팩이 없거나 맞지 않음 -> 원본 자료로 지음") }
   if worldDir == nil {
     // 원본 자료로 캠퍼스 (맵 틀)
     let t0 = Date()
@@ -100,6 +114,10 @@ let world = try World(device: device, dir: root.appendingPathComponent(worldDir 
   }
   if worldDir == nil && (arg("shrubs") ?? "1") != "0" { if (arg("beds") ?? "1") != "0" { _ = ShrubBeds.add(B, tex: texLib) }; try Shrubs.add(B, path: root.appendingPathComponent("data/trees.json"), skipOffcampus: false); log("사진 생울타리 잎 \(Hedges.add(B, root: root, tex: texLib))");   /* 11-22: 화단 덮개를 먼저 (Shrubs 가 덮은 칸을 봄) */ let (nr, nt) = PondEdge.add(B, tex: texLib); log("연못 물가 막돌 \(nr), 풀 포기 \(nt), 데크 널 \(PondEdge.addDeck(B, tex: texLib)), 바닥 삼각형 \(PondEdge.addBottom(B))"); log("연못 정원 데크 널 \(PondGarden.addDecks(B, tex: texLib)), 판석 삼각형 \(PondGarden.addPaths(B, tex: texLib)), 의자 / 휴지통 \(PondGarden.addProps(B, tex: texLib)), 널길 / 안내판 \(PondGarden.addWalksSigns(B, tex: texLib)), 장소 바위 \(PondGarden.addRocks(B, tex: texLib))") }   // data/hedges_extra.json
   if (arg("trees") ?? "1") != "0" { try Forest.add(B, origin: worldDir == nil ? .zero : W.origin, path: root.appendingPathComponent(arg("treesfile") ?? "data/trees.json"), limit: Int(arg("treelimit") ?? "1000000")!) }
+  if packUse && WorldPack.devTree, let key = packKey {
+    do { try WorldPack.write(B, side: WorldPack.Side(ground: Campus.ground, surface: Campus.ground.map { Campus.bakeSurface($0) }, lamps: Lamps.gpu, texNames: texLib.names), key: key, to: WorldPack.path) } catch { log("팩 쓰기 실패: \(error)") }
+  }
+  if mode == "cook" { log("cook 끝"); exit(0) }
 }
 log("세계: " + world.stats); log(world.upTimes); log("GPU MB 갈래: " + world.memInfo)
 if Double(world.gpuBytes) > 0.75 * Double(device.recommendedMaxWorkingSetSize) { log(String(format: "경고: 세계 GPU %.1f GB 가 이 기기 GPU 메모리 한도 %.1f GB 의 75 %% 를 넘음 (렌더 실패 / 흰 화면 위험)", Double(world.gpuBytes) / 1e9, Double(device.recommendedMaxWorkingSetSize) / 1e9)) }

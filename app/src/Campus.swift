@@ -27,7 +27,9 @@ enum Campus {
   static var classW = 0, classH = 0
   static func classAt(_ x: Float, _ z: Float) -> UInt8 { let i = Int((x + 560) / 0.25), j = Int((z + 230) / 0.25); return (i >= 0 && j >= 0 && i < classW && j < classH) ? classCPU[j * classW + i] : 0 }
   // 땅 높이 (쌍선형)
+  static var bakedSurface: GroundInfo?   // 12-06 P1: 구운 팩의 걷는 면 높이 (타일 / 둘레 층 / 땅을 합쳐 0.5 m 격자로 구움). 있으면 이것만 봄
   static func height(_ G: GroundInfo, _ x: Float, _ z: Float) -> Float {
+    if let F = bakedSurface { return gridHeight(F, x, z) }
     if let s = CampusGround.surface(x, z) { return s }   // 캠퍼스 타일 윗면이 있으면 그 높이
     if let s = Surround.surface(x, z) { return s }   // 310 둘레 층 윗면
     let fx = max(0, min(Float(G.nx - 1) - 0.001, (x - G.x0) / G.d)), fz = max(0, min(Float(G.nz - 1) - 0.001, (z - G.z0) / G.d))
@@ -36,6 +38,21 @@ enum Campus {
     return (a * (1 - tx) + b * tx) * (1 - tz) + (c * (1 - tx) + d * tx) * tz
   }
 
+  static func gridHeight(_ G: GroundInfo, _ x: Float, _ z: Float) -> Float {
+    let fx = max(0, min(Float(G.nx - 1) - 0.001, (x - G.x0) / G.d)), fz = max(0, min(Float(G.nz - 1) - 0.001, (z - G.z0) / G.d))
+    let i = Int(fx), j = Int(fz), tx = fx - Float(i), tz = fz - Float(j)
+    let a = G.h[j * G.nx + i], b = G.h[j * G.nx + i + 1], c = G.h[(j + 1) * G.nx + i], d = G.h[(j + 1) * G.nx + i + 1]
+    return (a * (1 - tx) + b * tx) * (1 - tz) + (c * (1 - tx) + d * tx) * tz
+  }
+  /// 걷는 면 높이를 격자로 구움 (팩용). 지금 height() 가 보는 것 (캠퍼스 타일 윗면, 310 둘레 층, 땅) 을 그대로 잼
+  static func bakeSurface(_ G: GroundInfo, step d: Float = 0.5) -> GroundInfo {
+    let w = Float(G.nx - 1) * G.d, hgt = Float(G.nz - 1) * G.d, nx = Int(w / d) + 1, nz = Int(hgt / d) + 1
+    var h = [Float](repeating: 0, count: nx * nz)
+    h.withUnsafeMutableBufferPointer { hp in
+      DispatchQueue.concurrentPerform(iterations: 8) { t in var j = t; while j < nz { for i in 0..<nx { hp[j * nx + i] = height(G, G.x0 + Float(i) * d, G.z0 + Float(j) * d) }; j += 8 } }
+    }
+    return GroundInfo(x0: G.x0, z0: G.z0, d: d, nx: nx, nz: nz, h: h)
+  }
   static func loadGround() throws -> GroundInfo {
     let L = try JSONSerialization.jsonObject(with: Data(contentsOf: URL(fileURLWithPath: LITE + "/lite.json"))) as! [String: Any]
     let H = L["height"] as! [String: Any]

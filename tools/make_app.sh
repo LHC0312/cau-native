@@ -9,6 +9,8 @@ set -e
 OUT=${1:?출력 폴더}; VER=${2:-$(date +%Y.%m.%d)}
 NAT=${0:A:h:h}; CG=${NAT:h}
 mkdir -p $OUT; T=$(mktemp -d $OUT/build.XXXX)
+# 0) 구운 세계 팩 (12-06 P1, data/cooked/world.pack): 번들은 소스가 없어 다시 지을 수 없으므로 먼저 굽고 꼭 넣음
+$NAT/bin/cau cook > $T/cook.log 2>&1 || { echo '팩 굽기 실패'; tail -5 $T/cook.log; exit 1 }
 # 1) 추적
 cat > $T/tr.c <<'EOF'
 #include <stdio.h>
@@ -25,7 +27,8 @@ FILE* my_fopen(const char*p,const char*m){ lg(p); return fopen(p,m);} DYLD_INTER
 EOF
 clang -dynamiclib -o $T/tr.dylib $T/tr.c
 for d in 1 0.5; do   # 큰 기기 / 작은 기기 (잎 밀도) 둘 다
-  CAU_TRACE_OUT=$T/paths.txt CAU_TRACE_ROOT=$CG/ DYLD_INSERT_LIBRARIES=$T/tr.dylib $NAT/bin/cau shot --treedensity $d --spp 1 --w 64 --h 36 --out $T/t.png > $T/trace_$d.log 2>&1
+  NP=0; [ $d = 1 ] && NP=1   # 12-06: 잎 밀도 1 은 팩 없이 지음 (원본 자료를 다 추적, 0.5 팩을 덮어쓰지 않게)
+  CAU_NOPACK=$NP CAU_TRACE_OUT=$T/paths.txt CAU_TRACE_ROOT=$CG/ DYLD_INSERT_LIBRARIES=$T/tr.dylib $NAT/bin/cau shot --treedensity $d --spp 1 --w 64 --h 36 --out $T/t.png > $T/trace_$d.log 2>&1
 done
 # 12-04 래스터 길 (하늘 가림 프로브 data/probes/skyvis.bin 등)
 CAU_TRACE_OUT=$T/paths.txt CAU_TRACE_ROOT=$CG/ DYLD_INSERT_LIBRARIES=$T/tr.dylib $NAT/bin/cau shot --raster 1 --spp 1 --w 64 --h 36 --out $T/t.png > $T/trace_raster.log 2>&1
@@ -33,6 +36,7 @@ sort -u $T/paths.txt | sed 's#/$##' > $T/u.txt
 APP=$OUT/CAU.app; rm -rf $APP; R=$APP/Contents/Resources/CG; mkdir -p $APP/Contents/MacOS $R
 n=0; while read p; do [ -f "$p" ] || continue; r=${p#$CG/}; case "$r" in native/bin/*) continue;; esac; mkdir -p "$R/${r:h}"; cp "$p" "$R/$r"; n=$((n+1)); done < $T/u.txt
 mkdir -p $R/native/app/shaders && cp $NAT/app/shaders/* $R/native/app/shaders/
+mkdir -p $R/native/data/cooked && cp $NAT/data/cooked/world.pack $R/native/data/cooked/   # 12-06: 구운 세계 팩 (추적에 안 잡혀도)
 cp $NAT/data/tex_dl/LICENSES.md $R/native/data/tex_dl/ 2>/dev/null || true
 echo "자료 $n 파일, $(du -sh $R | cut -f1)"
 # 2) 실행 파일, Info.plist, 아이콘, 서명
@@ -58,7 +62,7 @@ cat > $APP/Contents/Info.plist <<EOF
   <key>LSMinimumSystemVersion</key><string>26.0</string>
   <key>LSApplicationCategoryType</key><string>public.app-category.games</string>
   <key>NSHighResolutionCapable</key><true/>
-  <key>LSEnvironment</key><dict><key>MallocLargeCache</key><string>0</string></dict>
+  <key>LSEnvironment</key><dict><key>MallocLargeCache</key><string>0</string><key>SWIFT_DETERMINISTIC_HASHING</key><string>1</string></dict>
   <key>LSArchitecturePriority</key><array><string>arm64</string></array>
 </dict></plist>
 EOF

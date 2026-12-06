@@ -9,3 +9,5 @@ data/tex_gen/
 .DS_Store
 __pycache__/
 *.pyc
+# 구운 세계 팩 (cau cook 이 다시 만듦, 12-06)
+data/cooked/

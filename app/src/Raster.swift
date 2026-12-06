@@ -267,7 +267,7 @@ enum RasterPrep {
                 if cnt.count == 5, cnt.values.contains(4), outer.count == 4 {
                   var nb = [UInt32: [UInt32]]()
                   for t in 0..<4 { let tri = Array(tl[t * 3..<t * 3 + 3]).filter { cnt[$0] == 2 }; if tri.count == 2 { nb[tri[0], default: []].append(tri[1]); nb[tri[1], default: []].append(tri[0]) } }
-                  var ring = [outer[0]]; var prev = UInt32.max
+                  var ring = [outer.min()!]; var prev = UInt32.max   /* 사전 순서와 무관하게 같은 대각선 */
                   while ring.count < 4, let nx = nb[ring.last!]?.first(where: { $0 != prev && !ring.contains($0) }) { prev = ring.last!; ring.append(nx) }
                   if ring.count == 4 { tl = [ring[0], ring[1], ring[2], ring[0], ring[2], ring[3]] }
                 }
@@ -312,7 +312,7 @@ enum RasterPrep {
               if cnt.count == 5, cnt.values.contains(4), outer.count == 4 {
                 var nb = [UInt32: [UInt32]]()
                 for t in 0..<4 { let tri = Array(tl[t * 3..<t * 3 + 3]).filter { cnt[$0] == 2 }; if tri.count == 2 { nb[tri[0], default: []].append(tri[1]); nb[tri[1], default: []].append(tri[0]) } }
-                var ring = [outer[0]]; var prev = UInt32.max
+                var ring = [outer.min()!]; var prev = UInt32.max   /* 사전 순서와 무관하게 같은 대각선 */
                 while ring.count < 4, let nx = nb[ring.last!]?.first(where: { $0 != prev && !ring.contains($0) }) { prev = ring.last!; ring.append(nx) }
                 if ring.count == 4 { tl = [ring[0], ring[1], ring[2], ring[0], ring[2], ring[3]]; changed = true }
               }
