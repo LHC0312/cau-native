@@ -12,7 +12,6 @@ final class GameView: NSView {
   var keys = Set<UInt16>()
   var captured = false
   var walk = true
-  var velY: Float = 0
   var lastT = CACurrentMediaTime()
   var stillFrames = 0
   var renderScale: Float = 0.333   // 화면 대비 경로 추적 해상도 (레티나 3200x1800 → 1066x600). 12-04 사용자 고름: 0.4 -> 0.333 (출력 2144x1206 으로 2 배 확대, GPU -27 %, GTA6 처럼 낮은 내부 해상도 + 확대)
@@ -23,6 +22,7 @@ final class GameView: NSView {
   var fpsAcc = 0.0, fpsN = 0, fpsShow = 0.0
   var probeIn: MTLBuffer!, probeDir: MTLBuffer!, probeOut: MTLBuffer!
   var lastProbe: [Float] = [-1, -1, -1, -1, -1]
+  var probeEyePending = SIMD3<Float>(0, 0, 0), lastProbeEye = SIMD3<Float>(0, 0, 0)   // 12-06: 질의를 쏜 눈 자리
   var probeOK = false   // 12-03: 발밑 질의가 한 번이라도 성공했나 (그 전엔 중력 없음)
   var inflight = DispatchSemaphore(value: 2)
   var lastMove = CACurrentMediaTime()
@@ -143,7 +143,7 @@ final class GameView: NSView {
     if autoMove && autoStop > 0 && ticks >= autoStop { autoMove = false; log("자동 회전 멈춤 (틱 \(ticks))") }   // 시험: 멈춘 뒤 화면
     if autoMove { cam.yaw += 0.25 * dt }
     r.sky.wind += dt * 0.0023   // 구름이 바람 따라 흐름 (2.3 m/s, findings KMA 값과 같은 크기, 높은 구름 바람은 더 셈 — 어림)
-    let moved = (pauseMenu == nil ? update(dt) : false) || autoMove || redrawOnce
+    let moved = (pauseMenu == nil ? stepSim(dt) : false) || autoMove || redrawOnce
     if redrawOnce { redrawOnce = false; fiValid = false }
     if moved { stillFrames = 0; r.accumN = 0; lastMove = now } else { stillFrames += 1 }
     // 0.3 s 넘게 멈추면 누적 (경로 추적 기준 화질로 수렴)
@@ -201,6 +201,7 @@ final class GameView: NSView {
     if ticks > 5 { frameTimes.append(Double(dt)) }
     if useFI { cb.present(drawable, afterMinimumDuration: 1.0 / 60) } else { cb.present(drawable) }
     let t0 = now
+    let pe = probeEyePending
     cb.addCompletedHandler { [weak self] c in
       guard let self else { return }
       let gpu = c.gpuEndTime - c.gpuStartTime
@@ -213,7 +214,7 @@ final class GameView: NSView {
       let p = self.probeOut.contents().assumingMemoryBound(to: Float.self); let v = (0..<5).map { p[$0] }
       let ev = self.r.meteredEV()
       DispatchQueue.main.async { if self.r.accumN == 0 { self.recentGpu.append(gpu); if self.recentGpu.count > 60 { self.recentGpu.removeFirst() } } }
-      DispatchQueue.main.async { self.rendered += 1; if self.rendered == 60 { self.t0Test = CACurrentMediaTime() }; if self.ticks > 30 && self.gpuTimes.count < 4000 { self.gpuTimes.append(gpu) }; self.lastProbe = v; self.probeOK = true; if self.r.autoExposure && self.r.accumN == 0 { let d = ev - self.r.sky.ev100; if abs(d) > 0.02 { self.r.sky.ev100 += d * 0.08 } }; self.fpsAcc += gpu; self.fpsN += 1; if self.fpsN >= 20 { self.fpsShow = self.fpsAcc / Double(self.fpsN); self.fpsAcc = 0; self.fpsN = 0 } }
+      DispatchQueue.main.async { self.rendered += 1; if self.rendered == 60 { self.t0Test = CACurrentMediaTime() }; if self.ticks > 30 && self.gpuTimes.count < 4000 { self.gpuTimes.append(gpu) }; self.lastProbe = v; self.lastProbeEye = pe; self.probeOK = true; if self.r.autoExposure && self.r.accumN == 0 { let d = ev - self.r.sky.ev100; if abs(d) > 0.02 { self.r.sky.ev100 += d * 0.08 } }; self.fpsAcc += gpu; self.fpsN += 1; if self.fpsN >= 20 { self.fpsShow = self.fpsAcc / Double(self.fpsN); self.fpsAcc = 0; self.fpsN = 0 } }
       self.inflight.signal(); _ = t0
     }
     cb.commit()
@@ -232,7 +233,7 @@ final class GameView: NSView {
   func encodeProbe(_ cb: MTLCommandBuffer) {
     let o = probeIn.contents().assumingMemoryBound(to: SIMD4<Float>.self), d = probeDir.contents().assumingMemoryBound(to: SIMD4<Float>.self)
     let f = SIMD3<Float>(sin(cam.yaw), 0, -cos(cam.yaw)), rgt = SIMD3<Float>(cos(cam.yaw), 0, sin(cam.yaw))
-    let eye = cam.pos
+    let eye = cam.pos; probeEyePending = eye   // 12-06: 질의를 쏜 눈 자리 (결과 = 이 자리 기준 거리 -> 땅 높이로 바꿈)
     o[0] = SIMD4(eye, 50); d[0] = SIMD4(0, -1, 0, 0)                  // 발밑
     o[1] = SIMD4(eye - SIMD3(0, 1.1, 0), 3); d[1] = SIMD4(f, 0)        // 앞 (무릎 위)
     o[2] = SIMD4(eye - SIMD3(0, 1.1, 0), 3); d[2] = SIMD4(-f, 0)
@@ -245,53 +246,33 @@ final class GameView: NSView {
     e.dispatchThreads(MTLSize(width: 5, height: 1, depth: 1), threadsPerThreadgroup: MTLSize(width: 32, height: 1, depth: 1)); e.endEncoding()
   }
 
-  // 조작: WASD 이동, 마우스 시점 (클릭으로 잡기, Esc 풀기), Shift 달리기, F 걷기/날기, Space 점프/위, C 아래,
-  // [ ] 시각 -/+ 0.25 h, - = 노출, , . 가시거리, 1 2 3 렌더 배율 0.33 / 0.5 / 0.75, B 튐 수, P 촬영
-  func update(_ dt: Float) -> Bool {
-    var moved = false
-    let speedBase: Float = walk ? 1.4 : 12
-    let speed = speedBase * (keys.contains(56) || keys.contains(60) ? (walk ? 3.6 : 6) : 1)
-    let f = SIMD3<Float>(sin(cam.yaw), 0, -cos(cam.yaw)), rgt = SIMD3<Float>(cos(cam.yaw), 0, sin(cam.yaw))
-    var mv = SIMD3<Float>(0, 0, 0)
-    if keys.contains(13) { mv += f }; if keys.contains(1) { mv -= f }; if keys.contains(2) { mv += rgt }; if keys.contains(0) { mv -= rgt }
-    if !walk { if keys.contains(49) { mv.y += 1 }; if keys.contains(8) { mv.y -= 1 } }
-    if simd_length(mv) > 0 {
-      var step = normalize(mv) * speed * dt
-      if walk {   // 벽: 앞뒤좌우 질의가 0.35 m 안이면 그 방향 성분을 막음
-        let pr = lastProbe
-        let dirs: [(SIMD3<Float>, Float)] = [(f, pr[1]), (-f, pr[2]), (rgt, pr[3]), (-rgt, pr[4])]
-        for (d, dist) in dirs where dist > 0 && dist < 0.35 + simd_length(step) { let c = dot(step, d); if c > 0 { step -= d * c } }
-      }
-      cam.pos += step; moved = true
+  // 12-06: 이동 / 중력 / 벽은 Simulation (Sim.swift) 의 고정 60 Hz 틱으로. 여기선 입력을 넘기고 보간한 자리를 카메라에
+  //  조작: WASD 이동, 마우스 시점 (클릭으로 잡기, Esc 풀기), Shift 달리기, F 걷기/날기, Space 점프/위, C 아래,
+  //  [ ] 시각 -/+ 0.25 h, - = 노출, , . 가시거리, 1 2 3 렌더 배율 0.33 / 0.5 / 0.75, B 튐 수, P 촬영
+  lazy var sim: Simulation = { let s = Simulation(); s.player.pos = cam.pos; s.prevPos = cam.pos; return s }()
+  func stepSim(_ dt: Float) -> Bool {
+    sim.player.walk = walk
+    if sim.player.walk != walkPrev { sim.player.velY = 0; walkPrev = walk }
+    var k = keys
+    if walkTest {   // 12-06 시험 CAU_WALKTEST=1: 틱 60~300 동안 W 를 누른 채 걷고 자리 / 땅 높이를 적고 끝냄
+      if sim.ticks >= 60 && sim.ticks < 300 { k.insert(13) }
+      if sim.ticks % 60 == 0 && sim.ticks != wtLast { wtLast = sim.ticks; let g = Campus.ground.map { Campus.height($0, cam.pos.x, cam.pos.z) } ?? -1; log(String(format: "걷기 시험 틱 %d: 자리 (%.2f, %.2f, %.2f) 땅 %.2f 눈높이 %.2f 질의 %@", sim.ticks, cam.pos.x, cam.pos.y, cam.pos.z, g, cam.pos.y - g, probeOK ? "됨" : "아직")) }
+      if sim.ticks >= 420 { log("걷기 시험 끝"); exit(0) }
     }
-    if walk && probeOK {   // 12-03 '몸이 계속 떨어짐': 질의 결과가 없을 때 (첫 프레임 / GPU 실패) 중력만 쌓이거나, 느린 프레임에 한 번에 땅을 뚫고 지나가 땅 밑에서 영영 떨어졌음
-      let ground = lastProbe[0]
-      let eyeH: Float = 1.65
-      var target: Float? = nil
-      if ground > 0 {
-        let t = cam.pos.y - ground + eyeH; target = t
-        if cam.pos.y < t + 0.02 && velY <= 0 { cam.pos.y += min(t - cam.pos.y, 0.5) * min(1, dt * 18); velY = 0; if keys.contains(49) { velY = 4.2 } }
-        else { velY -= 9.81 * dt }
-      } else { velY -= 9.81 * dt }
-      velY = max(velY, -12)   // 끝 속도 제한
-      if velY != 0 {
-        var dy = velY * dt
-        if let t = target, velY < 0, cam.pos.y + dy < t { dy = t - cam.pos.y; velY = 0 }   // 이번 프레임에 땅을 지나치면 땅에 내려놓음
-        cam.pos.y += dy; moved = true
-      }
-      // 안전망: 땅 (1 m 높이장) 보다 2 m 넘게 내려가면 땅 위로 되돌림 (타일 / 다리 아래로 빠진 경우)
-      if let G = Campus.ground { let h = Campus.height(G, cam.pos.x, cam.pos.z); if cam.pos.y < h - 2 { cam.pos.y = h + eyeH + 0.3; velY = 0; log("땅 밑으로 빠짐 -> 땅 위로 되돌림") } }
-    }
-    return moved
+    var c = SimContext(world: r.world, input: SimInput(keys: k, yaw: cam.yaw), probe: lastProbe, groundY: lastProbe[0] > 0 ? lastProbeEye.y - lastProbe[0] : nil, probeOK: probeOK)
+    let (p, mv) = sim.advance(dt, &c)
+    cam.pos = p
+    return mv
   }
-
+  var walkPrev = true
+  let walkTest = ProcessInfo.processInfo.environment["CAU_WALKTEST"] == "1"; var wtLast = -1
   var r_ac = 0
   override func keyDown(with e: NSEvent) {
     if e.keyCode == 53 { if pauseMenu != nil { closeMenu(capture: true) } else { openMenu() }; return }   // Esc = 멈춤 메뉴 / 닫기
     if pauseMenu != nil { return }
     keys.insert(e.keyCode)
     switch e.charactersIgnoringModifiers ?? "" {
-    case "f": walk.toggle(); velY = 0
+    case "f": walk.toggle(); sim.player.velY = 0
     case "[": r.sky.hour -= 0.25; r.accumN = 0
     case "]": r.sky.hour += 0.25; r.accumN = 0
     case "-": r.exposureComp -= 0.25; r.accumN = 0
