@@ -435,7 +435,7 @@ kernel void rasterShade(uint2 gid [[thread_position_in_grid]],
                         device const InstData *insts [[buffer(2)]], device const SubMesh *subs [[buffer(3)]], device const Material *mats [[buffer(4)]],
                         device const uint *indices [[buffer(5)]], device const packed_float3 *pos [[buffer(6)]], device const VAttr *attrs [[buffer(7)]],
                         device const TexSet *texsets [[buffer(8)]], device const Material *classMats [[buffer(9)]], device const Lamp *lamps [[buffer(11)]],
-                        device const RInst *raws [[buffer(12)]], constant RShade &R [[buffer(13)]], device const SkyAmb &A [[buffer(14)]], device const uint *tab [[buffer(15)]],
+                        device const RInst *raws [[buffer(12)]], constant RShade &R [[buffer(13)]], device const SkyAmb &A [[buffer(14)]], device const uint *tab [[buffer(15)]], device const XfInst *prevXf [[buffer(16)]],
                         texture2d<float> transLUT [[texture(0)]], texture2d<float> msLUT [[texture(1)]], texture2d<float> skyLUT [[texture(2)]],
                         texture2d<float, access::write> outColor [[texture(3)]], texture2d<float, access::write> outMotion [[texture(5)]],
                         texture2d<uint> classMap [[texture(11)]], texture2d<float> tintMap [[texture(12)]],
@@ -453,7 +453,7 @@ kernel void rasterShade(uint2 gid [[thread_position_in_grid]],
   float pixAngle = 2 * U.camPos.w / float(U.size.y) * U.extra.x;   // 질감 원뿔: 출력 해상도 기준 (12-05 밤)
   uint hh = pcg(gid.x * 1973u + gid.y * 9277u + U.frame * 26699u); float dith = float(hh & 1023u) / 1023.0f;
 
-  float3 L = 0; float3 gP = ro + rd * 1e5f; float primT = -1;
+  float3 L = 0; float3 gP = ro + rd * 1e5f; float primT = -1; int gInst = -1;   // 움직임 벡터용 첫 면 인스턴스 (임포스터 / 유리 / 물 = -1)
   HitRec h;
   uint2 vv = vis.read(gid).xy;
   bool imp = (vv.x >> 18) == 0x3FFFu && (vv.y >> 24) == 0xFFu && vv.x != 0xFFFFFFFFu;   // 먼 나무 임포스터 화소
@@ -506,7 +506,7 @@ kernel void rasterShade(uint2 gid [[thread_position_in_grid]],
     // 시험 깃발 (CAU_PERF / rtcap --rcfg): 256 질감 끔, 512 대기 원근 끔, 2048 프로브 끔, 4096 둘레 해 몫 끔, 8192 정반사 하늘 끔, 16384 주변 정반사 끔
     //  12-05 밤: 32768 첫 면 정반사 끔 (경로 추적 dbg 10 과 짝), 65536 잎 투과 끔, 131072 해 투과 끔 (65536 / 131072 는 경로 추적도 같은 뜻), 262144 하늘 투과 끔, 1048576 방향 없는 하늘 가림 (옛 식), 64 옛 대기 원근 (화소마다), 128 SSR 다 쏨, 2097152 가린 잎 투과 빛 끔. 측정 CAU_DBG 6 잎 / 해 받음, 7 / 8 주변 정반사 성분
     s = surfaceCore(S, h, ro, rd, (pf & 256u) ? -1.0f : (h.dist + coneD) * pixAngle, float2(-1));
-    gP = s.p; primT = h.dist;
+    gP = s.p; primT = h.dist; gInst = imp ? int(vv.x & 0x3FFFFu) : int(h.inst);
     if (pf & 65536u) s.flags &= ~F_LEAF;   /* 12-05 시험 65536: 잎 투과 끔 (경로 추적과 짝) */
     if ((pf & 32768u) && !(s.flags & (F_WINDOW | F_GLASS | F_WATER)) && s.metal < 0.5f) { s.ftint = 0; s.flags &= ~F_COAT; }   /* 12-05 시험 32768: 첫 면 정반사 끔 (경로 추적 dbg 10 과 짝) */
     uint dbgm = (U.flags >> 4) & 15u;
@@ -618,7 +618,7 @@ kernel void rasterShade(uint2 gid [[thread_position_in_grid]],
       L += evalBRDF(s, lb, v, Ld) * Lm.colRad.rgb * (I / d2) * U.sunIllum.w;
     }
     if (glassF) {   // 유리 / 물 층 몫은 rasterGlass 가 마저 함: 여기선 바닥 (또는 유리 뒤) 빛, 물 면 자리 (움직임 / 대기 원근), 물속 길 / 깊이만 남김
-      primT = gw.dist; gP = ro0 + rd0 * gw.dist;
+      primT = gw.dist; gP = ro0 + rd0 * gw.dist; gInst = -1;
       outAux.write(float4(refrOK ? h.dist : -1.0f, max(gP.y - (ro.y + rd.y * h.dist), 0.0f), 0, 0), gid);
     }
   }
@@ -640,7 +640,7 @@ kernel void rasterShade(uint2 gid [[thread_position_in_grid]],
   }
   L = min(L, float3(64.0f)); if (any(isnan(L)) || any(isinf(L))) L = 0;
   outColor.write(float4(L, 1), gid);
-  float4 cc = U.viewProj * float4(gP, 1), pc = U.prevViewProj * float4(gP, 1);
+  float4 cc = U.viewProj * float4(gP, 1), pc = U.prevViewProj * float4(prevWorldPos((device const XfInst *)raws, prevXf, gInst, gP), 1);
   if (!hit) { cc = U.viewProj * float4(rd * 1e5f + ro, 1); pc = U.prevViewProj * float4(rd * 1e5f + ro, 1); }
   float2 mv = (pc.xy / pc.w - cc.xy / cc.w) * float2(0.5f, -0.5f) * float2(U.size);
   outMotion.write(float4(mv, 0, 0), gid);

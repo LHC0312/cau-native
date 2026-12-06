@@ -184,10 +184,14 @@ final class Renderer {
     enc.setBuffer(classMats ?? world.matBuf, offset: 0, index: 9)
     enc.setBuffer(cacheBuf, offset: 0, index: 10)
     enc.setBuffer(lampBuf ?? world.matBuf, offset: 0, index: 11)
+    enc.setBuffer(world.xfBuf, offset: 0, index: 12); enc.setBuffer(world.prevXfBuf ?? world.xfBuf, offset: 0, index: 13)   // 12-06 움직이는 인스턴스 움직임 벡터
   }
 
   // 한 프레임: accumulate = 정지 / 촬영 누적 (노이즈 제거 없음)
   func encodeFrame(_ cb: MTLCommandBuffer, cam: Camera, accumulate: Bool) {
+    if world.encodeDynamic(cb) {   // 12-06: 움직인 인스턴스 (Scene.swift) -> TLAS 다시 지음, 래스터 그림자 지도 / 경로 추적 누적 새로
+      if let rr = raster { for c in 0..<4 { rr.cascadeAt[c] = nil } } else { accumN = 0 }
+    }
     let aspect = Float(renderSize.x) / Float(renderSize.y)
     let fwd = normalize(cam.fwd), right = normalize(cross(fwd, SIMD3(0, 1, 0))), up = cross(right, fwd)
     U.camPos = SIMD4(cam.pos, tan(cam.fovY / 2)); U.camRight = SIMD4(right, aspect); U.camUp = SIMD4(up, Float(season)); U.camFwd = SIMD4(fwd, sky.cumulusCover)   // w = 낮은 적운 덮임 (셰이더 cumulusLayer)

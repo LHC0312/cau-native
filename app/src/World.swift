@@ -46,7 +46,10 @@ final class World {
   var xfBuf: MTLBuffer!           // 모든 인스턴스 물체 -> 세계 (RawInstance 배치, 래스터 꼭짓점 셰이더가 읽음)
   var subCount = 0
   // 12-06 안정 ID (StableID.swift): 인스턴스 -> ID / 물체, ID -> 인스턴스
-  var instIDs = [UInt64](), instObj = [Int32](), idToInst = [UInt64: Int](), objNames = [String](), instXf = [simd_float4x4]()
+  var instIDs = [UInt64](), instObj = [Int32](), idToInst = [UInt64: Int](), objNames = [String](), instXf = [simd_float4x4](), dependents = [Int: [Int]]()
+  // 12-06 움직이는 인스턴스 (Scene.swift): TLAS 인스턴스 버퍼 / 서술 / 인스턴스 -> TLAS 칸 (래스터는 충돌용만이라 -1 있음)
+  var prevXfBuf: MTLBuffer?, movedThis = Set<Int>(), movedLast = Set<Int>()
+  var tlInstBuf: MTLBuffer?, tlDesc: MTLInstanceAccelerationStructureDescriptor?, tlScratch: MTLBuffer?, instToTL = [Int32](), dynamicDirty = false, dynRebuilds = 0
 
   init(device: MTLDevice, dir: URL, queue: MTLCommandQueue, extra: (MeshBuilder, World) throws -> Void) throws {
     self.device = device
@@ -212,6 +215,7 @@ final class World {
       let c = M.columns
       let r = RawInstance(m: (c.0.x, c.0.y, c.0.z, c.1.x, c.1.y, c.1.z, c.2.x, c.2.y, c.2.z, c.3.x, c.3.y, c.3.z), options: MTLAccelerationStructureInstanceOptions.opaque.rawValue, mask: o.mats.contains(where: { $0.flags & (MatFlag.glass | MatFlag.water) != 0 }) ? 0x02 : ((o.name.hasPrefix("treeproxy|") || o.name.hasPrefix("carproxy|")) ? 0x04 : ((o.name.hasPrefix("tree|") || o.name.hasPrefix("car|")) && World.useTreeProxy && !World.raster ? 0x08 : 0x01)), iftOffset: 0, asIndex: UInt32(max(0, usedGeo[o.geo])))
       raws.append(r); if World.raster && coll { craws.append(r) }
+      instToTL.append(World.raster ? (coll ? Int32(craws.count - 1) : -1) : Int32(raws.count - 1))
       insts.append(InstData(subBase: UInt32(sb), matBase: UInt32(mb), flags: (o.tints.isEmpty ? 0 : o.tintMode) | (o.flagsX.isEmpty ? 0 : o.flagsX[i]), tint: o.tints.isEmpty ? 0 : o.tints[i]))
     }
     var objFirst = [Int](), objSub = [Int](), objMat = [Int]()
@@ -242,7 +246,7 @@ final class World {
       for r in rm.objs where r.name.hasPrefix("tree|") && r.count > 1 {
         guard let oi = B.objs.firstIndex(where: { $0.name == r.name && $0.geo == r.geo }) else { continue }
         r.impInst = raws.count
-        raws.append(RawInstance(m: (1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0), options: 0, mask: 0x01, iftOffset: 0, asIndex: 0))
+        raws.append(RawInstance(m: (1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0), options: 0, mask: 0x01, iftOffset: 0, asIndex: 0)); instToTL.append(-1)
         insts.append(InstData(subBase: UInt32(objSub[oi]), matBase: UInt32(objMat[oi]), flags: 0, tint: 0))
       }
     }
@@ -257,7 +261,7 @@ final class World {
     let nPos0 = B.pos.count, nAttr0 = B.attrs.count, nIdx0 = B.idx.count
     posBuf = buf(B.pos); B.pos = []; attrBuf = buf(B.attrs); B.attrs = []; idxBuf = buf(B.idx); B.idx = []
     subBuf = buf(subs); instBuf = buf(insts); matBuf = buf(mats)
-    if World.raster { xfBuf = buf(raws) }
+    xfBuf = buf(raws); prevXfBuf = buf(raws)   // 12-06: 두 렌더러 모두 (움직이는 인스턴스의 앞 장 변환 -> 움직임 벡터)
     // 12-04 M1 8 GB 강제 종료 (SIGKILL, 발자국 8 GB): GPU 버퍼 (공유 메모리) 로 복사한 뒤에도 CPU 배열을 들고 BLAS 를 지어 같은 꼭짓점이 두 벌 -> 개수만 남기고 바로 버림
     let nPos = nPos0, nAttr = nAttr0, nIdx = nIdx0
     mlog += String(format: ", 버퍼 만든 뒤 %.2f", footGB())
@@ -331,6 +335,7 @@ final class World {
     let td = MTLInstanceAccelerationStructureDescriptor()
     td.instanceDescriptorBuffer = rawBuf; td.instanceCount = tl.count; td.instancedAccelerationStructures = blas; td.instanceDescriptorType = .default
     td.usage = .preferFastIntersection
+    tlInstBuf = rawBuf; tlDesc = td   // 움직이는 인스턴스 (Scene.swift) 가 다시 지을 때
     let ts = device.accelerationStructureSizes(descriptor: td)
     tlas = device.makeAccelerationStructure(size: ts.accelerationStructureSize)!
     let sb = device.makeBuffer(length: max(ts.buildScratchBufferSize, 256), options: .storageModePrivate)!

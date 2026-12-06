@@ -38,6 +38,13 @@ extension World {
         instIDs[gi] = id; instObj[gi] = Int32(oi); idToInst[id] = gi
       }
     }
+    // 딸린 인스턴스: "<무엇>proxy|<이름>" 물체 (경로 추적 대용 수관 / 차) 는 <이름> 물체와 변환 목록이 같은 차례 -> 같이 움직임 (Scene.swift)
+    dependents.removeAll()
+    var byName = [String: Int](); for (oi, o) in B.objs.enumerated() where byName[o.name] == nil { byName[o.name] = oi }
+    for (oi, o) in B.objs.enumerated() {
+      guard let r = o.name.range(of: "proxy|"), let bi = byName[String(o.name[r.upperBound...])], B.objs[bi].xforms.count == o.xforms.count else { continue }
+      for k in 0..<o.xforms.count { dependents[objFirst[bi] + k, default: []].append(objFirst[oi] + k) }
+    }
     log(String(format: "안정 ID: 인스턴스 %d, 같은 자리 겹침 %d, %.2f s", idToInst.count, dups, Date().timeIntervalSince(t0)))
   }
   func instance(of id: UInt64) -> Int? { idToInst[id] }

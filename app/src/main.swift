@@ -324,7 +324,16 @@ if mode == "rtcap" {
   // --stillafter K: K 장 뒤 카메라 멈춤 -> 게임과 같게 36 장 (0.6 초) 노이즈 제거를 잇고 그 뒤 누적. --stillsave a,b 장은 새 방식 (노이즈 제거 화면 + 누적 128 -> 512 섞기) / 옛 방식 (누적 날것) 을 둘 다 저장
   let still = Int(arg("stillafter") ?? "-1")!, ss = Set((arg("stillsave") ?? "").split(separator: ",").compactMap { Int($0) })
   let ldr2 = device.makeTexture(descriptor: d)!
+  // 12-06 시험: CAU_MOVETEST=<이름 일부> -> 카메라 앞 15 m 에 가장 가까운 그 이름 인스턴스를 움직임 (움직이는 인스턴스 / 움직임 벡터 확인)
+  let moveT: (Int, simd_float4x4)? = ProcessInfo.processInfo.environment["CAU_MOVETEST"].flatMap { key in
+    let c0 = initialCamera(), target = c0.pos + normalize(c0.fwd) * 15   // 카메라 앞 15 m 에 가장 가까운 것
+    return world.instXf.indices.filter { $0 < world.instObj.count && world.instObj[$0] >= 0 && world.objNames[Int(world.instObj[$0])].contains(key) }
+      .min(by: { simd_length(SIMD3(world.instXf[$0].columns.3.x, world.instXf[$0].columns.3.y, world.instXf[$0].columns.3.z) - target) < simd_length(SIMD3(world.instXf[$1].columns.3.x, world.instXf[$1].columns.3.y, world.instXf[$1].columns.3.z) - target) })
+      .map { ($0, world.instXf[$0]) } }
+  if let (mi, M) = moveT { let c0 = initialCamera(); log("움직임 시험: \(world.label(ofInstance: mi)) 자리 \(M.columns.3) 딸림 \(world.dependents[mi] ?? []) 카메라 \(c0.pos) 앞 \(c0.fwd)") }
   for i in 0..<n {
+    if let (mi, M0) = moveT {   // CAU_MOVEY=<m> = 처음부터 그만큼 올림 (고정), 없으면 ±5 m 위아래로 흔듦
+      var M = M0; M.columns.3.y += Float(ProcessInfo.processInfo.environment["CAU_MOVEY"] ?? "") ?? 5 * sin(Float(i) * 0.2); world.setTransform(mi, M) }
     let moving = still < 0 || i < still
     if moving { cam.yaw += yr / 60 }
     let acc = !moving && i - still >= 36

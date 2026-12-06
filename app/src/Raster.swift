@@ -759,7 +759,7 @@ final class RasterRenderer {
       e.setBuffer(W.idxBuf, offset: 0, index: 5); e.setBuffer(W.posBuf, offset: 0, index: 6); e.setBuffer(W.attrBuf, offset: 0, index: 7)
       if let tl = r.texLib, let b = tl.buf { e.setBuffer(b, offset: 0, index: 8); e.useResources(tl.textures, usage: .read) } else { e.setBuffer(W.matBuf, offset: 0, index: 8) }
       e.setBuffer(r.classMats ?? W.matBuf, offset: 0, index: 9); e.setBuffer(r.lampBuf ?? W.matBuf, offset: 0, index: 11)
-      e.setBuffer(W.xfBuf, offset: 0, index: 12); e.setBytes(&RS, length: MemoryLayout<RShade>.stride, index: 13); e.setBuffer(skyBuf, offset: 0, index: 14); e.setBuffer(tabBuf, offset: 0, index: 15)
+      e.setBuffer(W.xfBuf, offset: 0, index: 12); e.setBytes(&RS, length: MemoryLayout<RShade>.stride, index: 13); e.setBuffer(skyBuf, offset: 0, index: 14); e.setBuffer(W.prevXfBuf ?? W.xfBuf, offset: 0, index: 16); e.setBuffer(tabBuf, offset: 0, index: 15)
       e.setTexture(r.transLUT, index: 0); e.setTexture(r.msLUT, index: 1); e.setTexture(r.skyLUT, index: 2); e.setTexture(r.color, index: 3); e.setTexture(r.motion, index: 5)
       e.setTexture(r.classMap ?? r.transLUT, index: 11); e.setTexture(r.tintMap ?? r.transLUT, index: 12)
       e.setTexture(vis, index: 13); e.setTexture(gvis, index: 15); e.setTexture(shadowTex, index: 16)

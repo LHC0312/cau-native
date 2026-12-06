@@ -525,6 +525,18 @@ inline float3 lampNEE(constant Uniforms &U, const thread Scene &S, const thread 
   return f * tr * L.colRad.rgb * (I / dist2) * U.sunIllum.w / pk;
 }
 
+// 12-06 움직이는 인스턴스의 움직임 벡터: 첫 면 인스턴스의 앞 장 변환으로 그 점의 앞 장 자리 (MetalFX 가 움직이는 물체를 끌지 않게). 변환이 같으면 그대로
+struct XfInst { packed_float3 c0, c1, c2, c3; uint o0, o1, o2, o3; };
+inline float3 prevWorldPos(device const XfInst *cur, device const XfInst *prv, int i, float3 p) {
+  if (i < 0) return p;
+  XfInst a = cur[i], b = prv[i];
+  if (all(float3(a.c3) == float3(b.c3)) && all(float3(a.c0) == float3(b.c0)) && all(float3(a.c1) == float3(b.c1)) && all(float3(a.c2) == float3(b.c2))) return p;
+  float3 x = float3(a.c0), y = float3(a.c1), z = float3(a.c2);   // 열 = 축
+  float3 r0 = cross(y, z), r1 = cross(z, x), r2 = cross(x, y); float det = dot(x, r0);
+  if (abs(det) < 1e-12f) return p;
+  float3 q = p - float3(a.c3); float3 l = float3(dot(r0, q), dot(r1, q), dot(r2, q)) / det;   // 역행렬 (수반 행렬 / 행렬식)
+  return float3(b.c0) * l.x + float3(b.c1) * l.y + float3(b.c2) * l.z + float3(b.c3);
+}
 kernel void pathTrace(uint2 gid [[thread_position_in_grid]],
                       constant Uniforms &U [[buffer(0)]],
                       instance_acceleration_structure accel [[buffer(1)]],
@@ -540,6 +552,7 @@ kernel void pathTrace(uint2 gid [[thread_position_in_grid]],
                       texture2d<float> tintMap [[texture(12)]],
                       device CacheEntry *cache [[buffer(10)]],
                       device const Lamp *lamps [[buffer(11)]],
+                      device const XfInst *curXf [[buffer(12)]], device const XfInst *prevXf [[buffer(13)]],
                       texture2d<float> transLUT [[texture(0)]],
                       texture2d<float> msLUT [[texture(1)]],
                       texture2d<float> skyLUT [[texture(2)]],
@@ -573,7 +586,7 @@ kernel void pathTrace(uint2 gid [[thread_position_in_grid]],
   float lastPdf = 0; bool lastDelta = true;   // 첫 광선은 해 원반을 그대로 봄
   int maxB = int(U.params.y);
   // 안내 버퍼 (첫 표면)
-  float gDepth = 0; float3 gN = -rd, gDiff = 0, gSpec = 0, gP = ro + rd * 1e5f; float gRough = 1; bool gSet = false;
+  float gDepth = 0; float3 gN = -rd, gDiff = 0, gSpec = 0, gP = ro + rd * 1e5f; float gRough = 1; bool gSet = false; int gInst = -1;
   float primT = -1; float3 primDir = rd;
   float pathRough = 0;
   int proxyPass = 0;
@@ -674,7 +687,7 @@ kernel void pathTrace(uint2 gid [[thread_position_in_grid]],
     Lobe lb = lobe(s, NoV);
     if (!gSet) {
       gSet = true; gDepth = 0.05f / max(dot(s.p - U.camPos.xyz, U.camFwd.xyz), 0.05f); gN = s.n;
-      gDiff = lb.diff; gSpec = envBRDF(lb.f0, s.rough, NoV); gRough = s.rough; gP = s.p;
+      gDiff = lb.diff; gSpec = envBRDF(lb.f0, s.rough, NoV); gRough = s.rough; gP = s.p; gInst = int(h.instance_id);
     }
     if (!(s.flags & 0x400u) || b == 0 || lastDelta) { float3 c = thr * s.emis * U.sunIllum.w; if (b > 0) c *= min(1.0f, CLAMP_IND / max(luminance(c), 1e-6f)); L += c; }   // 등 머리는 NEE 가 맡으므로 확산 튐 뒤에는 안 셈 (이중 계산 / 반딧불 방지)
     float3 po = offsetRay(s.p, s.ng);
@@ -739,7 +752,7 @@ kernel void pathTrace(uint2 gid [[thread_position_in_grid]],
     outColor.write(float4(L, 1), gid);
   }
   if (U.flags & 2u) {
-    float4 cc = U.viewProj * float4(gP, 1), pc = U.prevViewProj * float4(gP, 1);
+    float4 cc = U.viewProj * float4(gP, 1), pc = U.prevViewProj * float4(prevWorldPos(curXf, prevXf, gInst, gP), 1);
     if (!gSet) { cc = U.viewProj * float4(rd * 1e5f + U.camPos.xyz, 1); pc = U.prevViewProj * float4(rd * 1e5f + U.camPos.xyz, 1); }
     float2 cu = cc.xy / cc.w, pu = pc.xy / pc.w;
     float2 mv = (pu - cu) * float2(0.5f, -0.5f) * float2(U.size);
