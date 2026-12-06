@@ -33,9 +33,23 @@ let device = MTLCreateSystemDefaultDevice()!
 guard device.supportsRaytracing else { log("광선 추적을 지원하지 않는 GPU"); exit(1) }
 let queue = device.makeCommandQueue()!
 let hwRT = device.supportsFamily(.apple9) && ProcessInfo.processInfo.environment["CAU_NOHWRT"] != "1"   // 12-03: 하드웨어 광선 추적 = M3 (Apple9) 이상. M1 / M2 는 소프트웨어 (몇 배 느림)
+DeviceProfile.current = DeviceProfile.detect(device); log(DeviceProfile.current.logLine())   // 12-06 기기별 세팅 (Device.swift)
+if mode == "device" {   // 12-06: 이 기기 판정 + 메뉴 글 + 칩 크기별 판정표 (세계 안 지음)
+  let d = DeviceProfile.current!
+  print(d.menuDevice); print("단계 " + d.menuTier); print(d.menuSupport); print("권장 렌더러 " + (d.recommendRaster ? "래스터" : "경로 추적"))
+  for r in [true, false] { let s = d.startScales(raster: r); print(String(format: "  %@ 처음 배율: 렌더 %.2f, 출력 %.2f, 자동 상한 %.2f", r ? "래스터" : "경로 추적", s.render, s.display, s.maxS)) }
+  print("칩 크기별 (코어 / 메모리 GB, HW RT = M3 이상):")
+  for (c, n, m) in [("Apple M1", 8, 8.0), ("Apple M1", 8, 16), ("Apple M1 Pro", 16, 16), ("Apple M1 Max", 32, 32), ("Apple M2", 10, 8), ("Apple M2 Pro", 19, 16), ("Apple M2 Max", 38, 32), ("Apple M3", 10, 8), ("Apple M3", 10, 16), ("Apple M3 Pro", 18, 18), ("Apple M3 Max", 40, 48), ("Apple M4", 10, 16), ("Apple M4 Pro", 16, 24), ("Apple M4 Pro", 20, 24), ("Apple M4 Max", 40, 48)] {
+    let g = c.range(of: #"M(\d+)"#, options: .regularExpression).flatMap { Int(c[$0].dropFirst()) } ?? 1
+    let p = DeviceProfile.classify(chip: c, gpuName: c, cores: n, mem: m, workingSet: 0, hwRT: g >= 3, upscale: true, interp: true)
+    let s = p.startScales(raster: p.recommendRaster)
+    print(String(format: "  %-13@ %2d 코어 %3.0f GB  점수 %.2f  단계 %@  권장 %@  처음 렌더 %.2f 출력 %.2f%@", c as NSString, n, m, p.score, p.tierName, p.recommendRaster ? "래스터" : "경로 추적", s.render, s.display, p.guessed ? "  (어림)" : "  (재 봄)"))
+  }
+  exit(0)
+}
 log(String(format: "GPU: %@, 하드웨어 광선 추적 %@, GPU 메모리 한도 %.1f GB, 기기 메모리 %.0f GB", device.name, hwRT ? "있음" : "없음 (M1/M2: 낮은 품질로 시작)", Double(device.recommendedMaxWorkingSetSize) / 1e9, Double(ProcessInfo.processInfo.physicalMemory) / 1e9))
 // 12-04 래스터 길 (Raster.swift): --raster 1 / CAU_RASTER=1 / 설정 "렌더러". 정하지 않으면 하드웨어 광선 추적 없는 칩 (M1 / M2) 만 래스터
-World.raster = arg("raster").map { $0 == "1" } ?? (ProcessInfo.processInfo.environment["CAU_RASTER"].map { $0 == "1" } ?? ((mode == "play" ? (UserDefaults.standard.object(forKey: "cau.renderer") as? Int).map { $0 == 1 } : nil) ?? !hwRT))
+World.raster = arg("raster").map { $0 == "1" } ?? (ProcessInfo.processInfo.environment["CAU_RASTER"].map { $0 == "1" } ?? ((mode == "play" ? (UserDefaults.standard.object(forKey: "cau.renderer") as? Int).map { $0 == 1 } : nil) ?? (mode == "play" ? DeviceProfile.current.recommendRaster : !hwRT)))   // 12-06 게임 처음 = 기기 권장 렌더러, 도구는 옛대로
 if mode == "bakeprobes" { World.raster = false }
 // 12-06 자동 업데이트 시험 / 명령줄: cau update-test -> 확인, 받기, 확인, 풀어 두기를 끝까지 하고 바꾸기 (다시 켜지 않음). CAU_UPDATE_API / CAU_UPDATE_APP 로 가짜 릴리스 / 앱 자리
 if mode == "update-test" {
@@ -417,8 +431,9 @@ app.setActivationPolicy(.regular)
 let delegate = AppDelegate(make: {
   let v = GameView(frame: NSRect(x: 0, y: 0, width: 1600, height: 900), renderer: R, cam: initialCamera())
   R.post.grain = Float(arg("grain") ?? "0")!   // 12-03: 게임은 낟알 끔 (매 프레임 바뀌는 잡음이 자글거림으로 보임). 사진 (shot) 은 그대로
-  if World.raster { v.renderScale = 0.5; v.displayScale = 1; v.maxScale = 0.85 }   // 12-04 래스터: 화소 비용이 작음 (MetalFX 시간 확대로 화면까지)
-  else if !hwRT { v.renderScale = 0.25; v.displayScale = 0.5; v.maxScale = 0.35; R.realtimeBounces = 1 }   // M1 / M2: 소프트웨어 광선 추적
+  let st = DeviceProfile.current.startScales(raster: World.raster)   // 12-06 기기 단계별 처음 배율 (Device.swift; 메뉴에서 저장한 값이 있으면 applySaved 가 이김)
+  v.renderScale = st.render; v.displayScale = st.display; v.maxScale = st.maxS
+  if !World.raster && !hwRT { R.realtimeBounces = 1 }   // M1 / M2: 소프트웨어 광선 추적
   v.applySaved(skipTime: arg("time") != nil)   // 12-04 메뉴에서 저장한 설정 (명령줄이 이김)
   if let s = arg("scale") { v.renderScale = Float(s)!; v.autoScale = false }
   v.autoMove = arg("automove") == "1"

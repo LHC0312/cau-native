@@ -60,9 +60,15 @@ final class MenuOverlay: NSView {
     switch page {
     case 1:
       views.append(label("설정", size: 22, bold: true))
-      views.append(row("렌더러", seg(["경로 추적", "래스터"], GameSettings.get("renderer", World.raster ? 1 : 0), 7)))   // 12-04: 다시 켜면 적용 (세계 짓기가 다름)
+      let dp = DeviceProfile.current!   // 12-06 기기 / 지원 표시 (Device.swift)
+      views.append(row("기기", label(dp.menuDevice, size: 12)))
+      views.append(row("기기 단계", label(dp.menuTier, size: 12)))
+      views.append(row("지원", label(dp.menuSupport, size: 12)))
+      views.append(row("렌더러", seg([dp.recommendRaster ? "경로 추적" : "경로 추적 (권장)", dp.recommendRaster ? "래스터 (권장)" : "래스터"], GameSettings.get("renderer", World.raster ? 1 : 0), 7)))
+      if !dp.hwRT && !World.raster { views.append(row("", label("이 칩은 HW 광선 추적이 없어 경로 추적이 몇 배 느림", size: 12))) }   // 12-04: 다시 켜면 적용 (세계 짓기가 다름)
       views.append(row("화질", seg(GameSettings.qualityNames, g.qualityIndex, 1)))
-      views.append(row("프레임 보간", seg(["끔", "켬"], g.interpOn ? 1 : 0, 2)))
+      let fiSeg = seg(["끔", "켬"], g.interpOn && dp.frameInterp ? 1 : 0, 2); fiSeg.isEnabled = dp.frameInterp
+      views.append(row("프레임 보간", dp.frameInterp ? fiSeg : label("이 기기는 지원 안 함", size: 12)))
       views.append(row("출력 배율", seg(["0.5", "0.67", "1"], g.displayScale < 0.6 ? 0 : (g.displayScale < 0.9 ? 1 : 2), 3)))
       views.append(row("시야 (도)", slider(Double(g.cam.fovY * 180 / .pi), 35, 90, 10)))
       views.append(row("마우스 감도", slider(Double(g.lookSens / 0.0022), 0.3, 3, 11)))
