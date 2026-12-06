@@ -269,12 +269,17 @@ final class GameView: NSView {
     return mv
   }
   var walkPrev = true
+  var lastSpace = 0.0   // 12-06 Space 두 번 = 걷기 / 날기 (사용자 "나는 거 스페이스 두 번으로 가능하게 해")
   let walkTest = ProcessInfo.processInfo.environment["CAU_WALKTEST"] == "1"; var wtLast = -1
   var r_ac = 0
   override func keyDown(with e: NSEvent) {
     if e.keyCode == 53 { if pauseMenu != nil { closeMenu(capture: true) } else { openMenu() }; return }   // Esc = 멈춤 메뉴 / 닫기
     if pauseMenu != nil { return }
     keys.insert(e.keyCode)
+    if e.keyCode == 49 && !e.isARepeat {   // Space 두 번 (0.3 s 안) = F 와 같음. 한 번은 그대로 뛰기 / 날기 위 (바로 반응, 첫 번에 살짝 뜸 = 흔한 게임과 같음)
+      let t = CACurrentMediaTime()
+      if t - lastSpace < 0.3 { walk.toggle(); sim.player.velY = 0; lastSpace = 0; log(walk ? "Space 두 번: 걷기" : "Space 두 번: 날기") } else { lastSpace = t }
+    }
     switch e.charactersIgnoringModifiers ?? "" {
     case "f": walk.toggle(); sim.player.velY = 0
     case "g": if let P = Physics.shared { let d = SIMD3<Float>(sin(cam.yaw) * cos(cam.pitch), sin(cam.pitch), -cos(cam.yaw) * cos(cam.pitch)); if let n = P.shove(eye: cam.pos, dir: d) { log("밀기: \(n)") } }   /* 12-06 보는 물체 밀기 (Jolt 동적 몸체) */

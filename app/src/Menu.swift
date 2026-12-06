@@ -90,7 +90,7 @@ final class MenuOverlay: NSView {
       views.append(button("뒤로", #selector(back)))
     case 2:
       views.append(label("조작법", size: 22, bold: true))
-      for t in ["클릭: 마우스로 둘러보기 (Esc 로 메뉴)", "W A S D: 걷기,  Shift: 달리기", "Space: 뛰기 (날기: 위),  C: 날기 아래", "F: 걷기 / 날기 바꾸기", "[ ]: 시각 -/+ 15 분,  - =: 노출", ", .: 가시거리,  K: 구름,  N: 밤,  L: 계절", "I: 프레임 보간 켬 / 끔,  1~4: 화질 고정", "G: 보는 물체 밀기 (물리)", "휠: 시야 (확대 / 축소)", "멈춰 있으면 점점 기준 화질로 맑아짐"] { views.append(label(t, size: 14)) }
+      for t in ["클릭: 마우스로 둘러보기 (Esc 로 메뉴)", "W A S D: 걷기,  Shift: 달리기", "Space: 뛰기 (날기: 위),  C: 날기 아래", "F 또는 Space 두 번: 걷기 / 날기 바꾸기", "[ ]: 시각 -/+ 15 분,  - =: 노출", ", .: 가시거리,  K: 구름,  N: 밤,  L: 계절", "I: 프레임 보간 켬 / 끔,  1~4: 화질 고정", "G: 보는 물체 밀기 (물리)", "휠: 시야 (확대 / 축소)", "멈춰 있으면 점점 기준 화질로 맑아짐"] { views.append(label(t, size: 14)) }
       views.append(button("뒤로", #selector(back)))
     default:
       views.append(label("일시 정지", size: 24, bold: true))
